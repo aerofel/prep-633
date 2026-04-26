@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Minimal valid ARINC 633-2 nav-log XML, against arinc633-2-navlog.xsd.
+  Smallest plausible flight plan: one ADEP, one ADES, one en-route waypoint.
+-->
+<FlightPlan version="633-2"
+            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+            xsi:noNamespaceSchemaLocation="../references/arinc633-2-navlog.xsd">
+  <header>
+    <operator>Generic Carrier</operator>
+    <callsign>XX001</callsign>
+    <registration>X-XXXX</registration>
+    <aircraftType>A330</aircraftType>
+    <flightDate>2026-04-26</flightDate>
+    <adep>NZAA</adep>
+    <ades>NZWN</ades>
+    <alternates>
+      <alternate>NZCH</alternate>
+    </alternates>
+    <cfpNumber>00001</cfpNumber>
+    <cruiseMode>LRC</cruiseMode>
+    <costIndex>30</costIndex>
+    <totalDistance unit="nm">280</totalDistance>
+  </header>
+  <waypoints>
+    <waypoint seq="1">
+      <ident>NZAA</ident>
+      <kind>ADEP</kind>
+      <position><lat>-37.0080</lat><lon>174.7920</lon></position>
+      <flightLevel>000</flightLevel>
+      <segmentDistance unit="nm">0</segmentDistance>
+      <segmentTime>0000</segmentTime>
+      <cumulativeTime>0000</cumulativeTime>
+      <fuelRemaining unit="kg">8000</fuelRemaining>
+      <fuelUsed unit="kg">0</fuelUsed>
+    </waypoint>
+    <waypoint seq="2">
+      <ident>OHURA</ident>
+      <kind>WPT</kind>
+      <airway>DCT</airway>
+      <position><lat>-38.8667</lat><lon>175.4000</lon></position>
+      <flightLevel>350</flightLevel>
+      <segmentDistance unit="nm">120</segmentDistance>
+      <wind>270/045</wind>
+      <tas unit="kts">460</tas>
+      <groundSpeed unit="kts">440</groundSpeed>
+      <segmentTime>0017</segmentTime>
+      <cumulativeTime>0017</cumulativeTime>
+      <fuelRemaining unit="kg">7400</fuelRemaining>
+      <fuelUsed unit="kg">600</fuelUsed>
+    </waypoint>
+    <waypoint seq="3">
+      <ident>NZWN</ident>
+      <kind>ADES</kind>
+      <position><lat>-41.3275</lat><lon>174.8050</lon></position>
+      <flightLevel>000</flightLevel>
+      <segmentDistance unit="nm">160</segmentDistance>
+      <segmentTime>0028</segmentTime>
+      <cumulativeTime>0045</cumulativeTime>
+      <fuelRemaining unit="kg">6500</fuelRemaining>
+      <fuelUsed unit="kg">1500</fuelUsed>
+    </waypoint>
+  </waypoints>
+  <fuel>
+    <trip        unit="kg">1500</trip>
+    <contingency unit="kg">75</contingency>
+    <alternate   unit="kg">800</alternate>
+    <finalReserve unit="kg">1100</finalReserve>
+    <additional  unit="kg">0</additional>
+    <taxi        unit="kg">200</taxi>
+    <block       unit="kg">3675</block>
+  </fuel>
+  <weights>
+    <dow unit="kg">120000</dow>
+    <zfw>
+      <planned unit="kg">160000</planned>
+      <max     unit="kg">175000</max>
+    </zfw>
+    <tof unit="kg">3675</tof>
+    <tow>
+      <planned unit="kg">163675</planned>
+      <max     unit="kg">230000</max>
+    </tow>
+    <ldw>
+      <planned unit="kg">162175</planned>
+      <max     unit="kg">182000</max>
+    </ldw>
+  </weights>
+</FlightPlan>

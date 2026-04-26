@@ -1,0 +1,13 @@
+# Real OFPs and any binary artefacts never go to GitHub.
+*.pdf
+*.ofp
+
+# Local-only test fixtures (real PDFs, scratch files), but keep the README
+# so the directory's purpose is documented in git.
+test-fixtures/*
+!test-fixtures/README.md
+
+# OS / Python
+.DS_Store
+__pycache__/
+*.pyc

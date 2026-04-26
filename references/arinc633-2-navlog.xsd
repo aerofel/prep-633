@@ -1,0 +1,320 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  arinc633-2-navlog.xsd
+
+  Subset XSD for the ARINC 633-2 nav-log payload, inspired by the publicly
+  documented Jeppesen Electronic Flight Folder XSD (which embeds the 633-2
+  flight plan as the a633FlightPlanV2 payload). Self contained: no imports.
+
+  This is NOT the official ARINC 633-2 XSD from SAE-ITC/AEEC. Not affiliated
+  with or endorsed by Jeppesen, Boeing, or SAE-ITC. For personal/reference
+  use; verify against your dispatch provider's output before any operational
+  use.
+
+  Scope: the navigation-log subset only: header, waypoint sequence, fuel,
+  weights, ETOPS, step climb. Drops messaging wrapping, attachments, weather,
+  NOTAMs, DMI/MEL, and weight and balance optimization (out-of-scope for v0.1).
+-->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           elementFormDefault="qualified"
+           attributeFormDefault="unqualified">
+
+  <!-- ===================================================================
+       Simple types — patterns and enumerations
+       =================================================================== -->
+
+  <xs:simpleType name="IcaoAirportType">
+    <xs:annotation><xs:documentation>ICAO 4-letter airport code (e.g. VTBS, NWWW).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="HhmmType">
+    <xs:annotation><xs:documentation>Time in HHMM format (0000–2359, 24-hour, no separator).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-2][0-9][0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="HhColonMmType">
+    <xs:annotation><xs:documentation>Time in HH:MM format used for clock points (block out, takeoff, etc.).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-2][0-9]:[0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="FlightLevelType">
+    <xs:annotation><xs:documentation>Flight level as 3 digits (e.g. 350, 410). Use 000 for ground / unknown.</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="LatitudeType">
+    <xs:restriction base="xs:decimal">
+      <xs:minInclusive value="-90"/>
+      <xs:maxInclusive value="90"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="LongitudeType">
+    <xs:restriction base="xs:decimal">
+      <xs:minInclusive value="-180"/>
+      <xs:maxInclusive value="180"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="WindDirSpeedType">
+    <xs:annotation><xs:documentation>Wind in DDD/SSS format, magnetic or true (true = canonical here).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-3][0-9]{2}/[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="MassUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="kg"/>
+      <xs:enumeration value="lb"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="DistanceUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="nm"/>
+      <xs:enumeration value="km"/>
+      <xs:enumeration value="ft"/>
+      <xs:enumeration value="m"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="SpeedUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="kts"/>
+      <xs:enumeration value="kph"/>
+      <xs:enumeration value="mach"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="CruiseModeType">
+    <xs:annotation><xs:documentation>LRC=Long Range, ECO=Economy, HSC=High Speed, MRC=Max Range, MCT=Max Continuous, 1LE/2LE=engine-out modes.</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="LRC"/>
+      <xs:enumeration value="ECO"/>
+      <xs:enumeration value="HSC"/>
+      <xs:enumeration value="MRC"/>
+      <xs:enumeration value="MCT"/>
+      <xs:enumeration value="1LE"/>
+      <xs:enumeration value="2LE"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="WaypointKindType">
+    <xs:annotation><xs:documentation>Marker for synthetic / computed points along the route.</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="ADEP"/>
+      <xs:enumeration value="ADES"/>
+      <xs:enumeration value="WPT"/>
+      <xs:enumeration value="TOC"/>
+      <xs:enumeration value="TOD"/>
+      <xs:enumeration value="ETP"/>
+      <xs:enumeration value="EEP"/>
+      <xs:enumeration value="EXP"/>
+      <xs:enumeration value="FIR"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- ===================================================================
+       Common complex types
+       =================================================================== -->
+
+  <xs:complexType name="MassType">
+    <xs:simpleContent>
+      <xs:extension base="xs:nonNegativeInteger">
+        <xs:attribute name="unit" type="MassUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:complexType name="DistanceType">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="unit" type="DistanceUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:complexType name="SpeedType">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="unit" type="SpeedUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:complexType name="PositionType">
+    <xs:sequence>
+      <xs:element name="lat" type="LatitudeType"/>
+      <xs:element name="lon" type="LongitudeType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       Header
+       =================================================================== -->
+
+  <xs:complexType name="HeaderType">
+    <xs:sequence>
+      <xs:element name="operator"     type="xs:string"/>
+      <xs:element name="callsign"     type="xs:string"/>
+      <xs:element name="registration" type="xs:string"/>
+      <xs:element name="aircraftType" type="xs:string"/>
+      <xs:element name="flightDate"   type="xs:date"/>
+      <xs:element name="adep"         type="IcaoAirportType"/>
+      <xs:element name="ades"         type="IcaoAirportType"/>
+      <xs:element name="alternates">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="alternate" type="IcaoAirportType" minOccurs="0" maxOccurs="unbounded"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="cfpNumber"     type="xs:string"/>
+      <xs:element name="cruiseMode"    type="CruiseModeType" minOccurs="0"/>
+      <xs:element name="costIndex"     type="xs:nonNegativeInteger" minOccurs="0"/>
+      <xs:element name="etopsMinutes"  type="xs:nonNegativeInteger" minOccurs="0"/>
+      <xs:element name="totalDistance" type="DistanceType" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       Waypoints / route
+       =================================================================== -->
+
+  <xs:complexType name="WaypointType">
+    <xs:sequence>
+      <xs:element name="ident"        type="xs:string"/>
+      <xs:element name="kind"         type="WaypointKindType" minOccurs="0"/>
+      <xs:element name="airway"       type="xs:string" minOccurs="0"/>
+      <xs:element name="position"     type="PositionType"/>
+      <xs:element name="flightLevel"  type="FlightLevelType"/>
+      <xs:element name="segmentDistance" type="DistanceType"/>
+      <xs:element name="wind"         type="WindDirSpeedType" minOccurs="0"/>
+      <xs:element name="tas"          type="SpeedType"        minOccurs="0"/>
+      <xs:element name="groundSpeed"  type="SpeedType"        minOccurs="0"/>
+      <xs:element name="segmentTime"  type="HhmmType"/>
+      <xs:element name="cumulativeTime" type="HhmmType"/>
+      <xs:element name="fuelRemaining" type="MassType"/>
+      <xs:element name="fuelUsed"     type="MassType"/>
+    </xs:sequence>
+    <xs:attribute name="seq" type="xs:positiveInteger" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="WaypointsType">
+    <xs:sequence>
+      <xs:element name="waypoint" type="WaypointType" minOccurs="1" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       Fuel
+       =================================================================== -->
+
+  <xs:complexType name="FuelBlockType">
+    <xs:sequence>
+      <xs:element name="trip"        type="MassType"/>
+      <xs:element name="contingency" type="MassType"/>
+      <xs:element name="alternate"   type="MassType"/>
+      <xs:element name="finalReserve" type="MassType"/>
+      <xs:element name="additional" type="MassType"/>
+      <xs:element name="taxi"       type="MassType"/>
+      <xs:element name="block"      type="MassType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       Weights
+       =================================================================== -->
+
+  <xs:complexType name="WeightFigureType">
+    <xs:sequence>
+      <xs:element name="planned" type="MassType"/>
+      <xs:element name="max"     type="MassType" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="WeightsType">
+    <xs:sequence>
+      <xs:element name="dow" type="MassType"/>
+      <xs:element name="zfw" type="WeightFigureType"/>
+      <xs:element name="tof" type="MassType"/>
+      <xs:element name="tow" type="WeightFigureType"/>
+      <xs:element name="ldw" type="WeightFigureType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       ETOPS
+       =================================================================== -->
+
+  <xs:complexType name="EtpType">
+    <xs:sequence>
+      <xs:element name="label"        type="xs:string"/>
+      <xs:element name="position"     type="PositionType"/>
+      <xs:element name="criticalFuel" type="MassType"/>
+      <xs:element name="timeFromDeparture" type="HhmmType" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="EtopsType">
+    <xs:sequence>
+      <xs:element name="entry" type="PositionType" minOccurs="0"/>
+      <xs:element name="exit"  type="PositionType" minOccurs="0"/>
+      <xs:element name="etps">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="etp" type="EtpType" minOccurs="0" maxOccurs="unbounded"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+    <xs:attribute name="minutes" type="xs:positiveInteger" use="required"/>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       Step climb
+       =================================================================== -->
+
+  <xs:complexType name="StepClimbType">
+    <xs:sequence>
+      <xs:element name="step" minOccurs="0" maxOccurs="unbounded">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="atWaypoint" type="xs:string"/>
+            <xs:element name="fromFL"     type="FlightLevelType"/>
+            <xs:element name="toFL"       type="FlightLevelType"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <!-- ===================================================================
+       Root: FlightPlan
+       =================================================================== -->
+
+  <xs:element name="FlightPlan">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="header"    type="HeaderType"/>
+        <xs:element name="waypoints" type="WaypointsType"/>
+        <xs:element name="fuel"      type="FuelBlockType"/>
+        <xs:element name="weights"   type="WeightsType"/>
+        <xs:element name="etops"     type="EtopsType"     minOccurs="0"/>
+        <xs:element name="stepClimb" type="StepClimbType" minOccurs="0"/>
+      </xs:sequence>
+      <xs:attribute name="version" type="xs:string" use="required" fixed="633-2"/>
+    </xs:complexType>
+  </xs:element>
+
+</xs:schema>

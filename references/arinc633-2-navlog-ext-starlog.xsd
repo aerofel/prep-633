@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  starLOG extension namespace for ARINC 633-2 nav-log XML.
+
+  These elements live in their own namespace and are designed to be
+  ignored by strict 633-2 consumers (the canonical XSD's WaypointType
+  uses xs:any namespace="##other" processContents="lax"). Read by
+  starLOG and any partner that explicitly opts into this namespace.
+-->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="http://feel.aero/starlog/ext"
+           xmlns:slx="http://feel.aero/starlog/ext"
+           elementFormDefault="qualified">
+
+  <xs:simpleType name="ShearType">
+    <xs:restriction base="xs:nonNegativeInteger">
+      <xs:maxInclusive value="9"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="TemperatureUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="C"/>
+      <xs:enumeration value="F"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="TemperatureType">
+    <xs:simpleContent>
+      <xs:extension base="xs:integer">
+        <xs:attribute name="unit" type="TemperatureUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:element name="shear"                 type="ShearType"/>
+  <xs:element name="staticAirTemperature"  type="TemperatureType"/>
+</xs:schema>

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.1.2 — 2026-04-27
+
+- Refactor: SHR and SAT moved out of the canonical XSD into a side
+  namespace (http://feel.aero/starlog/ext) defined in
+  arinc633-2-navlog-ext-starlog.xsd. The canonical XSD is now strict
+  633-2-shaped with no app-specific elements. Existing producers must
+  add `xmlns:slx="..."` and prefix the two fields. Consumers that
+  don't care about extensions are unaffected.
+
+## v0.1.1 — 2026-04-27
+
+- XSD: added optional `<shear>` (`ShearType`, 0–9 severity index) and `<staticAirTemperature>` (`TemperatureType`, integer with required `unit="C"|"F"` attribute) to `WaypointType`. Both sit between `cumulativeTime` and `fuelRemaining`.
+- Two new simple/complex types defined: `ShearType`, `TemperatureType`, `TemperatureUnitType`.
+- `examples/sample-anonymized.xml`: representative cruise-level waypoints (BUT, TOC, PIDEL, DIPUN, SIRAT, ENREP, NOPAT, OLMAR, KU, 2127S163E) gain SHR + SAT in canonical Celsius. ADEP/ADES omit both per the "ground-only zero" convention.
+- `references/field-definitions.md`: documents both fields plus the rationale (optional per-waypoint scalar enrichments, common in dispatch OFPs).
+- Validators unchanged — both new fields are optional and don't affect the existing layer-2 cross-checks.
+
 ## v0.1.0 — 2026-04-26
 
 - First public release.

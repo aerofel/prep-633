@@ -184,6 +184,9 @@
       <xs:element name="costIndex"     type="xs:nonNegativeInteger" minOccurs="0"/>
       <xs:element name="etopsMinutes"  type="xs:nonNegativeInteger" minOccurs="0"/>
       <xs:element name="totalDistance" type="DistanceType" minOccurs="0"/>
+      <!-- Extension hook: foreign-namespace elements (e.g. starLOG slx:*) MAY
+           appear at the end of the header. Pure 633-2 consumers ignore them. -->
+      <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
     </xs:sequence>
   </xs:complexType>
 
@@ -206,6 +209,10 @@
       <xs:element name="cumulativeTime" type="HhmmType"/>
       <xs:element name="fuelRemaining" type="MassType"/>
       <xs:element name="fuelUsed"     type="MassType"/>
+      <!-- Extension hook: foreign-namespace elements (e.g. starLOG
+           slx:shear, slx:staticAirTemperature) MAY appear at the end of a
+           waypoint. Pure 633-2 consumers ignore them. -->
+      <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
     </xs:sequence>
     <xs:attribute name="seq" type="xs:positiveInteger" use="required"/>
   </xs:complexType>

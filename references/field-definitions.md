@@ -52,6 +52,35 @@ The `waypoint` sequence is **ordered** by `@seq` starting at 1 and is the spine 
 | `fuelRemaining` | `MassType` | required | Planned fuel remaining at this waypoint. |
 | `fuelUsed` | `MassType` | required | Planned fuel used since departure. |
 
+The waypoint sequence ends with an `xs:any namespace="##other"` extension
+hook, so producers MAY append foreign-namespace elements (see
+*Extension fields* below) without breaking canonical validation. The header
+sequence carries the same hook for future header-level enrichments.
+
+---
+
+## Extension fields (starLOG namespace)
+
+These live in `http://feel.aero/starlog/ext` (conventional prefix `slx:`),
+defined in `references/arinc633-2-navlog-ext-starlog.xsd`. Pure 633-2
+consumers ignore them via the canonical XSD's `xs:any` extension hooks.
+Producers MAY emit; consumers MAY ignore.
+
+| Element | Type | Notes |
+|---------|------|-------|
+| `slx:shear` | `ShearType` (0–9) | Wind shear severity index. 0 = none, higher = more severe. Per-waypoint scalar enrichment commonly seen on dispatch OFPs (the source NAVLOG HTML's `WAYPOINTS` array carries `shr`). |
+| `slx:staticAirTemperature` | `TemperatureType` | Static air temperature at the waypoint's cruise level. Required `unit` attribute (`C` is canonical; `F` accepted and converted on ingest by starLOG). |
+
+Example, inside a `<waypoint>`:
+
+```xml
+<slx:shear>1</slx:shear>
+<slx:staticAirTemperature unit="C">-47</slx:staticAirTemperature>
+```
+
+The same pattern is reserved for any future bespoke fields (e.g. position
+fusion sources, IFE-derived data).
+
 ---
 
 ## `<fuel>`

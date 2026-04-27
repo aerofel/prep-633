@@ -2,6 +2,42 @@
 
 A living log of discoveries, format quirks, and architectural decisions for future sessions.
 
+## 2026-04-27 — v0.3 — script-driven pipeline, batch-validated against Aircalin's archive
+
+Built `scripts/prep_633.py`: stdlib-only Python that takes a navtech CFP PDF, runs pdftotext, parses every operationally meaningful section into typed dataclasses, emits the v0.2 XML, then runs Layer 1 (xmllint) + Layer 2 (business-rules.py). Verified on all 12 navtech CFPs in the operator's local archive (Bangkok / Singapore / Auckland / Paris / Noumea rotations). 12/12 pass.
+
+Lessons that the parser had to absorb — the OFP format is "consistent within an operator" but has variations the LLM-driven path glossed over:
+
+- **Three NOTAM-section formats coexist in the same operator's fleet.** Single-asterisk per NOTAM (`* A1253/26 …`) is what most regional flights use. The VTBS-LFPG and LFPG-VTBS rotations use triple-asterisk-prefixed airport blocks (`*** LFPG:`). The short-haul ACI740/741 NWWW-WSSS rotation puts the airport ICAO and the first NOTAM ID on the same line (`NWWW: A96/26 REVIEW A1441/25`). Don't pin the parser to one shape.
+
+- **RCF (re-clear) flights are common on long-haul.** ACI500 VTBS-LFPG and ACI501 LFPG-VTBS publish a `DEST 2 (RCF)` line plus a `DEST 2 ALTN` line on page 2, then `SUITABILITY DEST 2 & DEST 2 ALT :` validity windows. Both go into the canonical `<alternates>` list and into `slx:suitabilityWindows` with role `DESTINATION`. The XSD doesn't model an RCF role explicitly — that's an acceptable v0.x simplification.
+
+- **Fuel category bookkeeping has TWO live conventions.** OFP convention: `BLOCK = TRIP + CONT + ALTN + FINRES + ADD + EROPS + EXTRA + TANKERING + TAXI`, and OFP "T/O FUEL" = `BLOCK − TAXI`. Skill convention (per the canonical XSD): `TOF = TRIP + CONT + ALTN + FINRES + ADDITIONAL + TAXI` where `ADDITIONAL` absorbs `EROPS + EXTRA + TANKERING`. The script folds those three into the canonical `additional` so the layer-2 fuel-arithmetic invariant holds, and re-emits the broken-out values under `slx:eropsFuel / slx:extraFuel / slx:tankeringFuel` so consumers can recover the original split. TOW.planned is recomputed as `ZFW + TOF` (i.e. lift-off weight at the gate, including taxi); LDW.planned as `TOW − TRIP`.
+
+- **Page-break stripping must drop the trailing blank too.** When pdftotext renders a navtech CFP, the page footer line is followed by a blank line and the next page's header. Removing only the footer/header leaves a stray blank between the lat row and the lon row of any waypoint block straddling pages — and the parser silently drops the waypoint. UPLAM was the canary on the ACI501 sample (lat row on page 9, lon row on page 10).
+
+- **There is exactly one "synthetic SID turn" right after every ADEP.** The OFP renders the first turn-after-takeoff as a lat/lon-only row with no name above it. It's a polyline vertex of the published SID, not an operationally meaningful waypoint. Dropping it cleanly (no name → don't emit) is the right move; the segment-distance sum reconciles within ±5 NM tolerance after dropping a 2 NM segment.
+
+- **ETP rows duplicate by scenario.** At each ETP position the OFP emits one row per critical scenario (1EO_DEPRESS, 2ENG_DEPRESS, 1EO_DRIFTDOWN), all sharing the same lat/lon. Collapse to a single waypoint labelled ETP1 / ETP2 / ETP3 by appearance order. The per-scenario fuel breakdown lives under `slx:etopsScenarios`. The drift-down ETP can be at a slightly different lat/lon from the depress ETP (drift-down is slower → upstream of depress) — keep both as distinct waypoints.
+
+- **Coordinate-only waypoints need synthesised idents.** Some entries in the nav log show just `S21 27.0 / E163 00.0` with no fix name — they are airway-vertex points the operator uses without a published five-letter ARINC 424 ident. Emit them with a navtech-style coord ident: whole-degree pairs become `21S163E`, others use the full DMS form `2127S16300E`.
+
+- **Layer 3 (LLM self-check) stays a Claude responsibility even with the script.** The script is deterministic on numeric tables but cannot judge whether the dispatcher's free-text comments make sense for the route, whether the MEL items affect the planned profile, or whether a NOTAM about a closed runway invalidates the filed approach. Read the source PDF and the emitted XML side by side before delivering.
+
+## 2026-04-27 — v0.2 "no data left behind" — extension namespace as the design pattern
+
+The canonical 633-2 subset captures ~30 % of what a real navtech / Lido / Jeppesen OFP actually publishes. The remaining ~70 % is structurally rich: per-waypoint AMC/TCD/TCA/MORA/COMP/RDST, FIR transitions, full winds-aloft grid (5+ flight levels per fix), per-ETP scenario fuel breakdowns (1EO_DEPRESS / 2ENG_DEPRESS / 1EO_DRIFTDOWN with per-divert cruise/holding/IAP/APU/ice/uncertainty/total split), suitability windows, METAR/TAF/runway inventory per airport, categorised NOTAMs, MEL/CDL items, VAAC volcanoes, ATC FPL message, dispatch comments, fuel-profile alternatives, ICAO Item 18 codes (PBN, SELCAL, transponder), and a full alternate-route nav log.
+
+**The extension namespace pattern is the right answer.** v0.1.2 already established `slx:shear` and `slx:staticAirTemperature` per-waypoint as a clean precedent; v0.2 extends that pattern across the entire OFP surface. Key design choices:
+
+- **Hooks at every container level.** The canonical XSD now carries `xs:any namespace="##other"` on `FlightPlan`, `header`, `waypoint`, `fuel`, `weights`, and `etops`. Producers can attach typed slx:* elements at any of those points without breaking strict 633-2 consumers.
+- **Typed, not free-text.** Every new element has a typed restriction (DegreeType 0..359, WindComponentType signed kt, ClimbDescentModeType enum, EtopsScenarioKindType enum, MORA in feet, Mass / Distance / Speed with unit attributes). The single exception is dispatch free-text annotations (slx:dispatchComments, slx:routeConstruction, NOTAM bodies) which are inherently prose. `slx:rawSection` is a last-resort container for anything not yet modelled — but every OFP field on the ACI501 reference now has a typed home.
+- **One XML, two readers.** Strict 633-2 consumers see the canonical spine and ignore everything else. starLOG and any partner that opts in via `xmlns:slx="..."` gets the full picture. No fork, no parallel formats.
+- **Internal type refs in the slx XSD must use the slx: prefix.** Since the slx XSD has a targetNamespace, references like `type="MassUnitType"` fail to compile — must be `type="slx:MassUnitType"`. xmllint catches this; first-time mistake when adding more types.
+- **Multi-schema validation deferred.** xmllint --schema only takes one XSD. Strict per-namespace validation of slx:* against `arinc633-2-navlog-ext-starlog.xsd` requires Saxon or libxml2's catalog resolver. The shell wrapper still runs only the canonical XSD; v1.x may add a second pass. The slx XSD is parseable today (xmllint --noout succeeds), so the contract is enforceable at build time.
+- **AKDAT and FIR boundaries.** v0.1.2's emission silently dropped one mid-route waypoint (AKDAT) and 5 FIR boundary annotations. v0.2 includes them. Lesson: when distilling a reference flight, read the OFP's per-waypoint table column-by-column, not just the cruise checkpoints. Use `kind=FIR` on the boundary entry plus a `slx:firTransition` child for the FIR ICAO + name.
+- **TOF convention still deferred.** v0.2 keeps the v0.1 fuel arithmetic (TOF = TRIP+CONT+ALTN+FINRES+ADD+TAXI, i.e. TOF = block including taxi). The OFP's actual T/O FUEL = block - taxi (= 66792 kg for ACI501). Recoverable; not adding a duplicate slx:takeoffFuel to keep the canonical block authoritative.
+
 ## 2026-04-27 — Custom fields belong in a side namespace
 
 Added SHR/SAT to the canonical XSD in v0.1.1. User pushed back: pure

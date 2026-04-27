@@ -236,6 +236,10 @@
       <xs:element name="additional" type="MassType"/>
       <xs:element name="taxi"       type="MassType"/>
       <xs:element name="block"      type="MassType"/>
+      <!-- Extension hook: foreign-namespace elements (e.g. starLOG slx:eropsFuel,
+           slx:tankering, slx:extraFuel, slx:fuelTimes) MAY appear at the end of
+           the fuel block. Pure 633-2 consumers ignore them. -->
+      <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
     </xs:sequence>
   </xs:complexType>
 
@@ -257,6 +261,10 @@
       <xs:element name="tof" type="MassType"/>
       <xs:element name="tow" type="WeightFigureType"/>
       <xs:element name="ldw" type="WeightFigureType"/>
+      <!-- Extension hook: foreign-namespace elements (e.g. starLOG slx:payload,
+           slx:cargo, slx:mail, slx:passengers, slx:fuelBias) MAY appear at the
+           end of the weights block. Pure 633-2 consumers ignore them. -->
+      <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
     </xs:sequence>
   </xs:complexType>
 
@@ -284,6 +292,11 @@
           </xs:sequence>
         </xs:complexType>
       </xs:element>
+      <!-- Extension hook: foreign-namespace elements (e.g. starLOG
+           slx:scenarios with per-scenario fuel breakdown,
+           slx:suitabilityWindows, slx:speedSchedule) MAY appear at the end
+           of the etops block. Pure 633-2 consumers ignore them. -->
+      <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
     </xs:sequence>
     <xs:attribute name="minutes" type="xs:positiveInteger" use="required"/>
   </xs:complexType>
@@ -319,6 +332,12 @@
         <xs:element name="weights"   type="WeightsType"/>
         <xs:element name="etops"     type="EtopsType"     minOccurs="0"/>
         <xs:element name="stepClimb" type="StepClimbType" minOccurs="0"/>
+        <!-- Extension hook at the document root. Foreign-namespace elements
+             (e.g. starLOG slx:windsAloft, slx:weather, slx:notams,
+             slx:alternateRoute, slx:atcFlightPlan, slx:operationalNotes,
+             slx:fuelBurnAdjustment, slx:dispatchComments) MAY appear after
+             stepClimb. Pure 633-2 consumers ignore them. -->
+        <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
       </xs:sequence>
       <xs:attribute name="version" type="xs:string" use="required" fixed="633-2"/>
     </xs:complexType>

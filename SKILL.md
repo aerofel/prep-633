@@ -19,10 +19,30 @@ Activate this skill when the user:
 ## Paths
 
 - **Skill root:** `~/.claude/skills/prep-633/` (symlinked to `~/Sites/Skills/prep-633/`)
-- **XSD:** `references/arinc633-2-navlog.xsd`
+- **Extractor (preferred):** `scripts/prep_633.py` — deterministic Python parser for navtech CFPs (Aircalin / Air Caledonie International). End-to-end pipeline: PDF → pdftotext → section parser → XML → xmllint + business-rules.
+- **XSD:** `references/arinc633-2-navlog.xsd`, `references/arinc633-2-navlog-ext-starlog.xsd`
 - **Reference docs:** `references/field-definitions.md`, `references/icao-2012-fpl-mapping.md`, `references/enums.md`
 - **Examples:** `examples/minimal.xml`, `examples/sample-anonymized.xml`, `examples/sample-anonymized.txt`
 - **Validators:** `validators/validate.sh`, `validators/business-rules.py`
+
+## Preferred path: run the script
+
+If the OFP is in the Aircalin navtech format, prefer the script — it parses every section deterministically (no LLM transcription) and is the same code path used to ingest the operator's archive of past OFPs.
+
+```sh
+# Single OFP, output next to the PDF as {callsign}_{YYYY-MM-DD}_633-2.xml
+python3 scripts/prep_633.py path/to/ACI-NNNN-YYYY-MM-DD-HHMM-XXXX.pdf
+
+# Batch: every navtech-format PDF in a directory
+python3 scripts/prep_633.py --batch path/to/Archive/
+
+# Override output location
+python3 scripts/prep_633.py path/to.pdf --out /tmp/test.xml
+```
+
+The script runs Layer 1 (xmllint) and Layer 2 (business-rules.py) automatically and exits non-zero on failure. Layer 3 (LLM self-check) remains a Claude responsibility — open the source PDF and the emitted XML side by side, walk through the header/route/fuel/weights/ETOPS/step-climb sections, and confirm every value reconciles before delivering. The script never invents numbers; if a critical field is unparseable it raises `OfpParseError` and refuses to write XML.
+
+The script handles all the navtech format variations seen in production: single-asterisk per-NOTAM (`* A1253/26 …`), triple-asterisk-prefixed airport blocks (`*** LFPG:`), inline ICAO+NOTAM-on-same-line (`NWWW: A96/26 …`), RCF (re-clear) flights with `DEST 2 (RCF)` second-destination plus `DEST 2 ALTN`, `EROPS/EXTRA/TANKERING` fuel categories that fold into canonical "additional", and multi-page waypoint blocks where the lat row sits on one page and the lon row on the next.
 
 ## Three-layer validation gate
 
@@ -84,10 +104,15 @@ Never invent a value to satisfy the schema. Better to refuse and ask than to emi
 
 ## Authoring tips
 
-- **Few-shot reference**: open `examples/sample-anonymized.txt` (the synthetic OFP input) and `examples/sample-anonymized.xml` (the matching output) when in doubt about shape, ordering, or unit attributes.
+- **No data left behind.** Every operationally meaningful field the source OFP carries has a typed home in v0.2 — pure 633-2 elements for the spine, slx:* extension elements (`http://feel.aero/starlog/ext`) for everything else. Aim for round-trip completeness: if the OFP publishes it, the XML should carry it. See `references/arinc633-2-navlog-ext-starlog.xsd` for the full extension catalogue.
+- **Extension hook map.** The canonical XSD carries `xs:any namespace="##other" processContents="lax"` on `FlightPlan` (root), `header`, `waypoint`, `fuel`, `weights`, and `etops`. Producers attach slx:* elements at any of those points; pure 633-2 consumers ignore them.
+- **Typed > free-text.** Prefer the typed slx element (`slx:mora`, `slx:windComponent`, `slx:performanceDegradation`, etc.) over stuffing OFP data into prose. Reserve free-text for genuinely unstructured material: dispatch comments, NOTAM bodies, raw FPL message. Use `slx:rawSection` only when no typed element fits — and consider whether it's time to extend the slx XSD instead.
+- **Per-waypoint enrichment to capture.** For every waypoint the OFP nav-log table gives you: AMC (avg mag course → `slx:magneticCourseAvg`), TCD (true course direct → `slx:trueCourseDirect`), TCA (true course arrival → `slx:trueCourseArrival`), MORA in feet (→ `slx:mora unit="ft"`), wind component signed (P=tail M=head → `slx:windComponent`), remaining distance (→ `slx:remainingDistance`), CLB/CRZ/DSC marker (→ `slx:climbDescentMode`). FIR boundary lines map to `<kind>FIR</kind>` plus a `slx:firTransition` child carrying the FIR ICAO + name.
+- **ETOPS scenarios.** Typical OFP publishes 3 critical scenarios per ETP (1EO_DEPRESS, 2ENG_DEPRESS, 1EO_DRIFTDOWN) with per-divert fuel split (cruise+descent / holding / IAP / APU / ice / uncertainty / total). Capture them all under `slx:etopsScenarios` — referencing each ETP by its label. The drift-down ETP is often at a slightly different position from the depress ETP because drift-down speed is slower; record it on its own scenario record.
+- **Few-shot references.** `examples/sample-anonymized.txt` + `examples/sample-anonymized.xml` for the canonical-only shape. The local-only ACI501 emission at `~/Desktop/🌺 Aircalin/Flight/ACI501_2026-04-23_633-2.xml` for the full v0.2 shape including every slx:* section.
 - **Minimal smoke test**: `examples/minimal.xml` shows the smallest valid document — useful as a template when the source OFP is unusually sparse (positioning flight, ferry leg, etc.).
-- **Units**: every `<segmentDistance>`, `<tas>`, `<groundSpeed>`, and mass element carries an explicit `unit="..."` attribute. The validator normalises kg/lb and nm/km/ft/m to canonical kg and NM before comparison; emit whichever unit the OFP uses, but be consistent within one document.
-- **Time format**: `HHMM` (no separator) for `<segmentTime>` / `<cumulativeTime>` / ETP `<timeFromDeparture>`. `HH:MM` is reserved for human-facing journey-log clock points (block out / takeoff etc., not in this XSD subset).
+- **Units**: every `<segmentDistance>`, `<tas>`, `<groundSpeed>`, mass, and slx:mora / slx:remainingDistance / slx:windComponent / slx:nautAirMiles element carries an explicit `unit="..."` attribute (slx:windComponent is unit-less knots by definition, no attribute needed). The validator normalises kg/lb and nm/km/ft/m to canonical kg and NM before comparison.
+- **Time format**: `HHMM` (no separator) for `<segmentTime>` / `<cumulativeTime>` / ETP `<timeFromDeparture>`. `HH:MM` (`slx:HhColonMmType`) is used for ETP scenario times, suitability windows, fuel-burn ETE, and fuel times — anything that maps to a block-of-time clock display.
 - **Coordinates**: decimal degrees. Southern lat = negative. Western lon = negative.
 - **Step climb**: list every FL change observed in the climb profile, anchored at the waypoint where it occurs.
 

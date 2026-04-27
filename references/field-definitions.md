@@ -63,23 +63,119 @@ sequence carries the same hook for future header-level enrichments.
 
 These live in `http://feel.aero/starlog/ext` (conventional prefix `slx:`),
 defined in `references/arinc633-2-navlog-ext-starlog.xsd`. Pure 633-2
-consumers ignore them via the canonical XSD's `xs:any` extension hooks.
-Producers MAY emit; consumers MAY ignore.
+consumers ignore them via the canonical XSD's `xs:any` extension hooks
+on `FlightPlan` (root), `header`, `waypoint`, `fuel`, `weights`, and
+`etops`. Producers MAY emit; consumers MAY ignore.
+
+v0.2 expansion: the slx namespace now covers every operationally
+meaningful field a modern navtech / Lido / Jeppesen OFP carries that the
+canonical 633-2 subset does not model. Goal: round-trip an OFP into XML
+without dropping any structured information the source actually carries.
+
+### Per-waypoint enrichment (inside `<waypoint>`)
 
 | Element | Type | Notes |
 |---------|------|-------|
-| `slx:shear` | `ShearType` (0–9) | Wind shear severity index. 0 = none, higher = more severe. Per-waypoint scalar enrichment commonly seen on dispatch OFPs (the source NAVLOG HTML's `WAYPOINTS` array carries `shr`). |
-| `slx:staticAirTemperature` | `TemperatureType` | Static air temperature at the waypoint's cruise level. Required `unit` attribute (`C` is canonical; `F` accepted and converted on ingest by starLOG). |
+| `slx:shear` | `ShearType` (0–9) | Wind shear severity index. 0 = none, higher = more severe. |
+| `slx:staticAirTemperature` | `TemperatureType` | Static air temperature at the waypoint's cruise level. Required `unit` attribute (`C` canonical; `F` accepted). |
+| `slx:magneticCourseAvg` | `DegreeType` (0..359) | Average magnetic course over the segment. Maps to OFP "AMC" column. |
+| `slx:trueCourseDirect` | `DegreeType` | True course over the segment. Maps to OFP "TCD" column. |
+| `slx:trueCourseArrival` | `DegreeType` | True course at the waypoint (track angle of arrival). Maps to OFP "TCA" column. |
+| `slx:mora` | non-neg integer + `unit="ft"` | Minimum Off-Route Altitude / Grid MORA over the segment. |
+| `slx:windComponent` | signed integer (kt) | Wind component along track. Positive = tailwind, negative = headwind. Maps to OFP "COMP" column. |
+| `slx:remainingDistance` | `DistanceType` | Remaining distance to destination from this waypoint. Maps to OFP "RDST" column. |
+| `slx:fuelFlow` | non-neg integer + `unit="kg"` + optional `period="hour"` | Total fuel flow at the waypoint (mass per hour, all engines). |
+| `slx:climbDescentMode` | enum CLB/CRZ/DSC | CLB / CRZ / DSC marker at the segment. Maps to OFP FLT/CTM column. |
+| `slx:firTransition` | wrapper { ident, name? } | Marks waypoint as FIR/UIR boundary entry. Pair with canonical `<kind>FIR</kind>` for backwards-compatible signalling. |
+| `slx:windAtFL` | `WindAtFlType` (repeatable) | Wind/temperature at one flight level. Prefer the document-root `slx:windsAloft` table when the OFP publishes a full grid. |
 
-Example, inside a `<waypoint>`:
+### Per-header enrichment (inside `<header>`)
+
+`slx:cfpIssueTime` (xs:dateTime), `slx:captain`, `slx:dispatcher`,
+`slx:crewComposition` (cockpit/cabin attributes), `slx:performanceDegradation`
+(percent), `slx:etopsDistance` (nm — the distance equivalent of
+`header/etopsMinutes` for the operator's cruise schedule), `slx:etopsSpeedSchedule`
+(oneEngine/twoEngine/raw), `slx:fuelEraAerodrome` (ICAO of the en-route
+fuel ERA — distinct from a destination alternate), `slx:fuelBiasPerTonne`
+(increase/decrease per tonne TOW delta), `slx:averageWindComponent`,
+`slx:averageTemperature`, `slx:nautAirMiles`, `slx:tankering` (enabled
++ optional quantity), `slx:raimStatus` (PASSED/FAILED/VALIDATE/N/A),
+`slx:previousAirport`, `slx:runways` (departure/arrival), `slx:routeString`
+(compact ATS route line), `slx:icaoEquipment` (comNavApr/surveillance/raw),
+`slx:pbn`, `slx:selcal`, `slx:transponderCode`, `slx:efbVersion`,
+`slx:qrhRevision` (fleet + date, repeatable).
+
+### Per-fuel enrichment (inside `<fuel>`)
+
+`slx:fuelTimes` (per-category time-equivalents in HH:MM matching the OFP
+E.TME column), `slx:eropsFuel`, `slx:extraFuel`, `slx:tankeringFuel`,
+`slx:discretionaryFuel`, `slx:requestedFuel`.
+
+### Per-weights enrichment (inside `<weights>`)
+
+`slx:payload`, `slx:dowCorrected`, `slx:cargo` (weight + categoryCodes),
+`slx:mail`, `slx:ballast`, `slx:passengers` (business/premium/economy/total
+attributes), `slx:estimatedBurnoff`, `slx:sectorTanker`, `slx:onboardOxygen`.
+
+### Per-ETOPS enrichment (inside `<etops>`)
+
+`slx:etopsSpeedSchedule`, `slx:etopsScenarios` (groups by ETP label,
+each carrying multiple `slx:scenario` records — one per critical
+scenario kind: 1EO_DEPRESS, 2ENG_DEPRESS, 1EO_DRIFTDOWN, ALL_ENG, OTHER),
+`slx:suitabilityWindows` (per-airport from/to/eta windows for ETOPS,
+DESTINATION, ALTERNATE, FUEL_ERA roles).
+
+Each `slx:scenario` carries kind, airframe, position (the ETP for that
+scenario — drift-down may differ from depress), distance/time from
+departure, estimated fuel over/remaining, divert time/speed/FL/temperature,
+weight over the ETP, criticalFuel (binding number), and one or two
+`slx:bindingDivert` records — one per divert candidate flanking the ETP
+— with great-circle / cruise distance, average wind component / temperature,
+GMORA, weight at alternate, and a typed fuel breakdown
+(cruiseAndDescent / holding / iap / apu / iceEffect / uncertainty / total).
+
+### Document-root sections (siblings of `<stepClimb>`)
+
+| Element | Purpose |
+|---------|---------|
+| `slx:atcFlightPlan` | Filed ICAO Doc 4444 Item 18 ATS flight plan message. Stored verbatim in `<raw>` plus parsed callsign / flightRules / aircraftType / adep / ades / dof / firEets / rmk. |
+| `slx:operationalNotes` | Free-text + structured operational annotations: dispatchComments, specifications (key/value list), melItems (ATA + description + optional category), vaacAdvisories (volcano + topFL + distanceFromRoute), sigmetStatus, airmetStatus, pirepStatus, nanusStatus, restAreaStatus, restrictedAreas, routeConstruction. |
+| `slx:companyNotams` | Operator-issued company NOTAMs categorised by CATEGORY/IDENT/operational/issued/validFrom/validTo/text. |
+| `slx:notams` | Per-airport NOTAM digest. Each `slx:airportNotams` has the airport ICAO and zero or more `slx:notam` (ident, category, validity, text). |
+| `slx:weather` | Per-airport METAR/TAF + runway inventory (with lengths) + role (DEPARTURE/ARRIVAL/ALTERNATE/ETOPS/ENROUTE/FUEL_ERA/OTHER). Document-level `slx:sigmet`, `slx:airmet`, `slx:pirep` lists. |
+| `slx:windsAloft` | En-route wind aloft grid: per waypoint, wind/temperature at multiple FLs (typical FL100/150/300/350/410). |
+| `slx:descentWinds` | Descent wind grid: per arrival fix, wind/temp at descent levels (typical FL250/150/050). |
+| `slx:alternateWinds` | Alternate-route wind grid: per alternate-route waypoint, wind/temp at multiple FLs. |
+| `slx:alternateRoute` | Full nav log to a destination alternate: alternateAirport, totalDistance, cruiseFL, windComponent, fuel, time, routeString, plus an embedded waypoint sequence with the same fields as the canonical waypoint plus optional slx enrichments. |
+| `slx:fuelBurnAdjustment` | Profile alternatives (PLAN, M1, M2, ...) with topOfClimbFL, highestFL, trip, ete, cost, profileTag — the OFP's fuel-burn-vs-FL-profile cost table. |
+| `slx:rawSection` | Last-resort container for anything not yet typed. Carries heading + verbatim text, optional page attribute. Producers should prefer typed elements. |
+
+### Example (waypoint with full enrichment)
 
 ```xml
-<slx:shear>1</slx:shear>
-<slx:staticAirTemperature unit="C">-47</slx:staticAirTemperature>
+<waypoint seq="6">
+  <ident>SIRAT</ident><kind>WPT</kind><airway>M904</airway>
+  <position><lat>10.580</lat><lon>101.612</lon></position>
+  <flightLevel>350</flightLevel>
+  <segmentDistance unit="nm">94</segmentDistance>
+  <wind>048/013</wind>
+  <tas unit="kts">488</tas>
+  <groundSpeed unit="kts">492</groundSpeed>
+  <segmentTime>0012</segmentTime>
+  <cumulativeTime>0030</cumulativeTime>
+  <fuelRemaining unit="kg">61300</fuelRemaining>
+  <fuelUsed unit="kg">5900</fuelUsed>
+  <slx:shear>1</slx:shear>
+  <slx:staticAirTemperature unit="C">-43</slx:staticAirTemperature>
+  <slx:magneticCourseAvg>164</slx:magneticCourseAvg>
+  <slx:trueCourseDirect>164</slx:trueCourseDirect>
+  <slx:trueCourseArrival>164</slx:trueCourseArrival>
+  <slx:mora unit="ft">4700</slx:mora>
+  <slx:windComponent>5</slx:windComponent>
+  <slx:remainingDistance unit="nm">4485</slx:remainingDistance>
+  <slx:climbDescentMode>CRZ</slx:climbDescentMode>
+</waypoint>
 ```
-
-The same pattern is reserved for any future bespoke fields (e.g. position
-fusion sources, IFE-derived data).
 
 ---
 

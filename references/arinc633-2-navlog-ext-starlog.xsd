@@ -3,16 +3,30 @@
   starLOG extension namespace for ARINC 633-2 nav-log XML.
 
   These elements live in their own namespace and are designed to be
-  ignored by strict 633-2 consumers (the canonical XSD's WaypointType
-  uses xs:any namespace="##other" processContents="lax"). Read by
+  ignored by strict 633-2 consumers (the canonical XSD's WaypointType,
+  HeaderType, FuelBlockType, WeightsType, EtopsType and FlightPlan root
+  all carry xs:any namespace="##other" processContents="lax"). Read by
   starLOG and any partner that explicitly opts into this namespace.
+
+  v0.2 expansion: cover every operationally meaningful field carried by a
+  modern navtech / Lido / Jeppesen OFP that the canonical 633-2 nav-log
+  subset does not model. The goal is "no data left behind" — every
+  number, code, free-text annotation and per-airport block from the
+  source PDF has a typed home here. Producers MAY emit; consumers MAY
+  ignore. Anything genuinely free-text uses xs:string; anything with an
+  invariant gets a typed restriction.
 -->
 <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
            targetNamespace="http://feel.aero/starlog/ext"
            xmlns:slx="http://feel.aero/starlog/ext"
            elementFormDefault="qualified">
 
+  <!-- =====================================================================
+       Simple primitives reused across element groups
+       ===================================================================== -->
+
   <xs:simpleType name="ShearType">
+    <xs:annotation><xs:documentation>Per-waypoint wind-shear severity index, 0 (none) to 9 (severe).</xs:documentation></xs:annotation>
     <xs:restriction base="xs:nonNegativeInteger">
       <xs:maxInclusive value="9"/>
     </xs:restriction>
@@ -28,11 +42,879 @@
   <xs:complexType name="TemperatureType">
     <xs:simpleContent>
       <xs:extension base="xs:integer">
-        <xs:attribute name="unit" type="TemperatureUnitType" use="required"/>
+        <xs:attribute name="unit" type="slx:TemperatureUnitType" use="required"/>
       </xs:extension>
     </xs:simpleContent>
   </xs:complexType>
 
-  <xs:element name="shear"                 type="ShearType"/>
-  <xs:element name="staticAirTemperature"  type="TemperatureType"/>
+  <xs:simpleType name="MassUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="kg"/>
+      <xs:enumeration value="lb"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="MassType">
+    <xs:simpleContent>
+      <xs:extension base="xs:integer">
+        <xs:attribute name="unit" type="slx:MassUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:simpleType name="DistanceUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="nm"/>
+      <xs:enumeration value="km"/>
+      <xs:enumeration value="ft"/>
+      <xs:enumeration value="m"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="DistanceType">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="unit" type="slx:DistanceUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:simpleType name="SpeedUnitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="kts"/>
+      <xs:enumeration value="kph"/>
+      <xs:enumeration value="mach"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="SpeedType">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="unit" type="slx:SpeedUnitType" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:simpleType name="DegreeType">
+    <xs:annotation><xs:documentation>Bearing or course, 0..359 inclusive (degrees).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:integer">
+      <xs:minInclusive value="0"/>
+      <xs:maxInclusive value="359"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="FlightLevelType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="HhmmType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-2][0-9][0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="HhColonMmType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-2][0-9]:[0-5][0-9]"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="WindDirSpeedType">
+    <xs:annotation><xs:documentation>Wind direction/speed in DDD/SSS (true degrees / knots).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-3][0-9]{2}/[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="WindComponentType">
+    <xs:annotation><xs:documentation>Signed wind component along track. Positive = tailwind, negative = headwind. Knots.</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:integer">
+      <xs:minInclusive value="-300"/>
+      <xs:maxInclusive value="300"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="IcaoAirportType">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="FirIdentType">
+    <xs:annotation><xs:documentation>FIR or UIR identifier — 4-letter ICAO area control centre code (e.g. WSJC, YBBB, NFFF).</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="ClimbDescentModeType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="CLB"/>
+      <xs:enumeration value="CRZ"/>
+      <xs:enumeration value="DSC"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="EtopsScenarioKindType">
+    <xs:annotation><xs:documentation>Critical scenario assumed at the ETP. Used to disambiguate which envelope's fuel/altitude/speed governs.</xs:documentation></xs:annotation>
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="1EO_DEPRESS"/>
+      <xs:enumeration value="2ENG_DEPRESS"/>
+      <xs:enumeration value="1EO_DRIFTDOWN"/>
+      <xs:enumeration value="ALL_ENG"/>
+      <xs:enumeration value="OTHER"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- =====================================================================
+       Per-waypoint enrichment elements
+       =====================================================================
+       These appear inside the canonical <waypoint> sequence (which carries
+       <xs:any namespace="##other"/> at the end). Producers emit zero or
+       more, in the order shown. Consumers MAY ignore. -->
+
+  <xs:element name="shear"                 type="slx:ShearType"/>
+  <xs:element name="staticAirTemperature"  type="slx:TemperatureType"/>
+
+  <xs:element name="magneticCourseAvg"     type="slx:DegreeType">
+    <xs:annotation><xs:documentation>Average magnetic course over the segment. Maps to the OFP's "AMC" column.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="trueCourseDirect"      type="slx:DegreeType">
+    <xs:annotation><xs:documentation>True course over the segment, computed great-circle. Maps to the OFP's "TCD" column.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="trueCourseArrival"    type="slx:DegreeType">
+    <xs:annotation><xs:documentation>True course at the waypoint (track angle of arrival). Maps to the OFP's "TCA" column.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="mora">
+    <xs:annotation><xs:documentation>Minimum Off-Route Altitude / Grid MORA over the segment.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base="xs:nonNegativeInteger">
+          <xs:attribute name="unit" type="slx:DistanceUnitType" use="required"/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="windComponent"         type="slx:WindComponentType">
+    <xs:annotation><xs:documentation>Signed wind component along track (kts). Positive = tailwind, negative = headwind. Maps to OFP "COMP" column.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="remainingDistance"     type="slx:DistanceType">
+    <xs:annotation><xs:documentation>Remaining distance to destination from this waypoint. Maps to OFP "RDST" column.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="fuelFlow">
+    <xs:annotation><xs:documentation>Total fuel flow at the waypoint (mass per hour, all engines).</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base="xs:nonNegativeInteger">
+          <xs:attribute name="unit" type="slx:MassUnitType" use="required" fixed="kg"/>
+          <xs:attribute name="period" type="xs:string" use="optional" default="hour"/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="climbDescentMode"     type="slx:ClimbDescentModeType">
+    <xs:annotation><xs:documentation>CLB / CRZ / DSC indicator at the segment. Maps to the FLT/CTM marker in the OFP nav log.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="firTransition">
+    <xs:annotation><xs:documentation>Marks this waypoint as the entry into a new FIR/UIR. Carries the FIR ICAO code and a free-text label. Distinct from canonical <kind>FIR</kind> in that this captures the FIR identifier and name explicitly.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="ident" type="slx:FirIdentType"/>
+        <xs:element name="name"  type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:complexType name="WindAtFlType">
+    <xs:annotation><xs:documentation>Wind/temperature at one flight level for one waypoint. Used by slx:windsAloftRow inside slx:windsAloft.</xs:documentation></xs:annotation>
+    <xs:sequence>
+      <xs:element name="wind"        type="slx:WindDirSpeedType"/>
+      <xs:element name="temperature" type="slx:TemperatureType"/>
+    </xs:sequence>
+    <xs:attribute name="fl" type="slx:FlightLevelType" use="required"/>
+  </xs:complexType>
+
+  <xs:element name="windAtFL" type="slx:WindAtFlType">
+    <xs:annotation><xs:documentation>Wind/temperature at a single flight level for this waypoint. May appear multiple times per waypoint (e.g. FL100, FL150, FL300, FL350, FL410). Optional inside a waypoint; preferred location for wind-aloft data is the document-root slx:windsAloft table when the OFP publishes a full grid.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <!-- =====================================================================
+       Per-header enrichment elements
+       =====================================================================
+       These appear inside the canonical <header> sequence (which carries
+       <xs:any namespace="##other"/> at the end). -->
+
+  <xs:element name="cfpIssueTime">
+    <xs:annotation><xs:documentation>Time the dispatcher issued / printed the OFP. ISO 8601 dateTime in UTC.</xs:documentation></xs:annotation>
+    <xs:simpleType>
+      <xs:restriction base="xs:dateTime"/>
+    </xs:simpleType>
+  </xs:element>
+
+  <xs:element name="captain"     type="xs:string">
+    <xs:annotation><xs:documentation>Pilot-in-command name as printed on the OFP. May be anonymised before commit.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="dispatcher"  type="xs:string">
+    <xs:annotation><xs:documentation>Dispatcher / flight-following officer name. May be anonymised before commit.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="crewComposition">
+    <xs:annotation><xs:documentation>Cockpit/cabin crew composition.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:attribute name="cockpit" type="xs:positiveInteger" use="required"/>
+      <xs:attribute name="cabin"   type="xs:nonNegativeInteger" use="required"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="performanceDegradation">
+    <xs:annotation><xs:documentation>Aircraft performance degradation factor as published in the OFP (PERF DEG line). Decimal percentage (e.g. 3.20 means 3.20 %).</xs:documentation></xs:annotation>
+    <xs:simpleType>
+      <xs:restriction base="xs:decimal">
+        <xs:minInclusive value="0"/>
+        <xs:maxInclusive value="100"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:element>
+
+  <xs:element name="etopsDistance"        type="slx:DistanceType">
+    <xs:annotation><xs:documentation>ETOPS distance corresponding to header/etopsMinutes (e.g. 180 min → 1257 NM). Captured explicitly because the conversion depends on aircraft type and approved cruise speed and varies between operators.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="etopsSpeedSchedule">
+    <xs:annotation><xs:documentation>Speed schedule used for ETOPS critical-fuel computations. Either a free-text expression or a structured 1EO/2ENG pair.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="oneEngine"  type="xs:string" minOccurs="0"/>
+        <xs:element name="twoEngine"  type="xs:string" minOccurs="0"/>
+        <xs:element name="raw"        type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="fuelEraAerodrome"     type="slx:IcaoAirportType">
+    <xs:annotation><xs:documentation>Fuel ERA (En-Route Alternate) aerodrome ICAO. Distinct from a destination alternate.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="fuelBiasPerTonne">
+    <xs:annotation><xs:documentation>Fuel-burn sensitivity to take-off-weight: how much extra trip fuel is burnt per +1000 kg (or -1000 kg) on TOW. Two values to support asymmetric +/− coefficients (rare but possible).</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="increasePerTonne" type="slx:MassType"/>
+        <xs:element name="decreasePerTonne" type="slx:MassType"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="averageWindComponent" type="slx:WindComponentType">
+    <xs:annotation><xs:documentation>Whole-route average wind component (kts, signed). Maps to the OFP "AVG WIND" header line.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="averageTemperature"  type="slx:TemperatureType">
+    <xs:annotation><xs:documentation>Whole-route average temperature deviation from ISA at planned FL.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="nautAirMiles" type="slx:DistanceType">
+    <xs:annotation><xs:documentation>Air distance ("NAM"): great-circle distance corrected for wind. Distinct from header/totalDistance which is geographic ground distance.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="tankering">
+    <xs:annotation><xs:documentation>Tankering policy and quantity for the leg.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="enabled"  type="xs:boolean"/>
+        <xs:element name="quantity" type="slx:MassType" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="raimStatus">
+    <xs:annotation><xs:documentation>RAIM (Receiver Autonomous Integrity Monitoring) prediction status.</xs:documentation></xs:annotation>
+    <xs:simpleType>
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="PASSED"/>
+        <xs:enumeration value="FAILED"/>
+        <xs:enumeration value="VALIDATE"/>
+        <xs:enumeration value="N/A"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:element>
+
+  <xs:element name="previousAirport" type="slx:IcaoAirportType">
+    <xs:annotation><xs:documentation>ICAO of the inbound flight's origin (where the aircraft is parked before this leg). Useful for crew flight-time tracking.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="runways">
+    <xs:annotation><xs:documentation>Filed FPL departure / arrival runways.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="departure" type="xs:string" minOccurs="0"/>
+        <xs:element name="arrival"   type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="routeString" type="xs:string">
+    <xs:annotation><xs:documentation>Compact ATS route string as printed on the OFP (e.g. "VTBS BUT1J BUT M904 ENREP ... DCT TEPAM TEPAM2A NWWW"). Single line, identifiers + airways + DCT. Distinct from the parsed waypoint sequence.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="icaoEquipment">
+    <xs:annotation><xs:documentation>ICAO Doc 4444 Item 10 (equipment) capabilities as filed.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="comNavApr"      type="xs:string" minOccurs="0"/>
+        <xs:element name="surveillance"   type="xs:string" minOccurs="0"/>
+        <xs:element name="raw"            type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="pbn"            type="xs:string">
+    <xs:annotation><xs:documentation>ICAO Item 18 PBN/... codes as filed (e.g. "A1B1C1D1L1O2S1S2").</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="selcal"         type="xs:string">
+    <xs:annotation><xs:documentation>SELCAL code (4-letter group, e.g. FRAQ).</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="transponderCode" type="xs:string">
+    <xs:annotation><xs:documentation>Mode-S 24-bit hex address (CODE/...) as filed.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <xs:element name="efbVersion"     type="xs:string">
+    <xs:annotation><xs:documentation>EFB software version stamp at OFP issue.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="qrhRevision">
+    <xs:annotation><xs:documentation>Cockpit QRH revision date (per fleet).</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="fleet"   type="xs:string"/>
+        <xs:element name="date"    type="xs:date"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- =====================================================================
+       Per-fuel enrichment elements
+       ===================================================================== -->
+
+  <xs:element name="fuelTimes">
+    <xs:annotation><xs:documentation>Planned time-equivalent of each fuel category. Mirrors the OFP fuel summary's E.TME column.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="trip"         type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="contingency"  type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="alternate"    type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="finalReserve" type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="additional"   type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="erops"        type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="extra"        type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="tankering"    type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="takeoff"      type="slx:HhColonMmType" minOccurs="0"/>
+        <xs:element name="block"        type="slx:HhColonMmType" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="eropsFuel"  type="slx:MassType">
+    <xs:annotation><xs:documentation>EROPS / contingency-on-top-of-trip fuel quantity.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="extraFuel"  type="slx:MassType">
+    <xs:annotation><xs:documentation>Captain's discretionary extra fuel above legal minimum.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="tankeringFuel" type="slx:MassType">
+    <xs:annotation><xs:documentation>Tankered fuel quantity (commercial fuel uplifted at origin instead of destination).</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="discretionaryFuel" type="slx:MassType">
+    <xs:annotation><xs:documentation>"DISCR" line on the OFP fuel summary, captain-decided extra.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="requestedFuel" type="slx:MassType">
+    <xs:annotation><xs:documentation>Final fuel quantity requested for uplift (block + adjustments).</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <!-- =====================================================================
+       Per-weights enrichment elements
+       ===================================================================== -->
+
+  <xs:element name="payload"     type="slx:MassType">
+    <xs:annotation><xs:documentation>Total payload (PLD = pax + cargo + mail + scheduled cargo + bags).</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="dowCorrected" type="slx:MassType">
+    <xs:annotation><xs:documentation>DOW corrected for crew/sector adjustments (DOWC line on OFP).</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="cargo">
+    <xs:annotation><xs:documentation>Cargo line item with optional category code list.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="weight"       type="slx:MassType"/>
+        <xs:element name="categoryCodes" type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="mail" type="slx:MassType"/>
+  <xs:element name="ballast" type="slx:MassType"/>
+  <xs:element name="passengers">
+    <xs:annotation><xs:documentation>Predicted pax breakdown by cabin (J/W/Y).</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:attribute name="business" type="xs:nonNegativeInteger"/>
+      <xs:attribute name="premium"  type="xs:nonNegativeInteger"/>
+      <xs:attribute name="economy"  type="xs:nonNegativeInteger"/>
+      <xs:attribute name="total"    type="xs:nonNegativeInteger"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="estimatedBurnoff" type="slx:MassType">
+    <xs:annotation><xs:documentation>EBO (Estimated Burn-Off) for the leg. Mirrors the OFP weights summary EBO line.</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="sectorTanker" type="slx:MassType">
+    <xs:annotation><xs:documentation>Per-sector tankering quantity contributing to DOW (SCTR line).</xs:documentation></xs:annotation>
+  </xs:element>
+  <xs:element name="onboardOxygen" type="slx:MassType">
+    <xs:annotation><xs:documentation>OXY line — additional oxygen supply weight.</xs:documentation></xs:annotation>
+  </xs:element>
+
+  <!-- =====================================================================
+       Per-ETOPS enrichment elements
+       =====================================================================
+       The canonical etops/etps/etp captures only label, position, fuel,
+       time. Real OFPs publish a full breakdown per ETP per critical
+       scenario (1EO_DEPRESS, 2ENG_DEPRESS, 1EO_DRIFTDOWN). -->
+
+  <xs:complexType name="EtpDivertAirportType">
+    <xs:annotation><xs:documentation>One of the two divert candidates flanking an ETP. Carries the per-airport fuel breakdown so totals reconcile with the binding criticalFuel.</xs:documentation></xs:annotation>
+    <xs:sequence>
+      <xs:element name="ident"               type="slx:IcaoAirportType"/>
+      <xs:element name="greatCircleDistance" type="slx:DistanceType"     minOccurs="0"/>
+      <xs:element name="cruiseDistance"      type="slx:DistanceType"     minOccurs="0"/>
+      <xs:element name="averageWindComponent" type="slx:WindComponentType" minOccurs="0"/>
+      <xs:element name="averageTemperature"  type="slx:TemperatureType"  minOccurs="0"/>
+      <xs:element name="gridMora"            type="slx:FlightLevelType"  minOccurs="0"/>
+      <xs:element name="weightAtAlternate"   type="slx:MassType"          minOccurs="0"/>
+      <xs:element name="fuelBreakdown" minOccurs="0">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="cruiseAndDescent" type="slx:MassType" minOccurs="0"/>
+            <xs:element name="holding"          type="slx:MassType" minOccurs="0"/>
+            <xs:element name="iap"              type="slx:MassType" minOccurs="0"/>
+            <xs:element name="apu"              type="slx:MassType" minOccurs="0"/>
+            <xs:element name="iceEffect"        type="slx:MassType" minOccurs="0"/>
+            <xs:element name="uncertainty"      type="slx:MassType" minOccurs="0"/>
+            <xs:element name="total"            type="slx:MassType"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="EtopsScenarioType">
+    <xs:annotation><xs:documentation>One critical scenario at one ETP. Multiple scenarios per ETP are normal — operators publish 1EO_DEPRESS, 2ENG_DEPRESS, and 1EO_DRIFTDOWN side by side and the binding fuel is the maximum across them.</xs:documentation></xs:annotation>
+    <xs:sequence>
+      <xs:element name="kind"             type="slx:EtopsScenarioKindType"/>
+      <xs:element name="airframe"         type="xs:string" minOccurs="0"/>
+      <xs:element name="position">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="lat"><xs:simpleType><xs:restriction base="xs:decimal"><xs:minInclusive value="-90"/><xs:maxInclusive value="90"/></xs:restriction></xs:simpleType></xs:element>
+            <xs:element name="lon"><xs:simpleType><xs:restriction base="xs:decimal"><xs:minInclusive value="-180"/><xs:maxInclusive value="180"/></xs:restriction></xs:simpleType></xs:element>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="distanceFromDeparture" type="slx:DistanceType"   minOccurs="0"/>
+      <xs:element name="timeFromDeparture"     type="slx:HhColonMmType"  minOccurs="0"/>
+      <xs:element name="estimatedFuelOver"     type="slx:MassType"        minOccurs="0"/>
+      <xs:element name="estimatedFuelRemaining" type="slx:MassType"       minOccurs="0"/>
+      <xs:element name="divertTime"            type="slx:HhColonMmType"  minOccurs="0"/>
+      <xs:element name="divertSpeed"           type="slx:SpeedType"       minOccurs="0"/>
+      <xs:element name="divertFlightLevel"     type="slx:FlightLevelType" minOccurs="0"/>
+      <xs:element name="divertTemperature"     type="slx:TemperatureType" minOccurs="0"/>
+      <xs:element name="weightOverEtp"         type="slx:MassType"        minOccurs="0"/>
+      <xs:element name="criticalFuel"          type="slx:MassType"        minOccurs="0"/>
+      <xs:element name="bindingDivert" type="slx:EtpDivertAirportType" minOccurs="0" maxOccurs="2"/>
+      <xs:element name="notes"                 type="xs:string"           minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:element name="etopsScenarios">
+    <xs:annotation><xs:documentation>Per-ETP, per-scenario fuel/time/distance breakdown. Sibling of the canonical &lt;etops&gt;/&lt;etps&gt;; references each ETP by its label.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="etpScenarioGroup" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="etpLabel"  type="xs:string"/>
+              <xs:element name="scenario"  type="slx:EtopsScenarioType" maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="suitabilityWindows">
+    <xs:annotation><xs:documentation>Earliest/latest valid arrival times for ETOPS adequate / suitable airports, plus dest/alt/era windows.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="window" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="airport"  type="slx:IcaoAirportType"/>
+              <xs:element name="role"     minOccurs="0">
+                <xs:simpleType>
+                  <xs:restriction base="xs:string">
+                    <xs:enumeration value="ETOPS"/>
+                    <xs:enumeration value="DESTINATION"/>
+                    <xs:enumeration value="ALTERNATE"/>
+                    <xs:enumeration value="FUEL_ERA"/>
+                  </xs:restriction>
+                </xs:simpleType>
+              </xs:element>
+              <xs:element name="from"     type="slx:HhColonMmType"/>
+              <xs:element name="to"       type="slx:HhColonMmType"/>
+              <xs:element name="eta"      type="slx:HhColonMmType" minOccurs="0"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- =====================================================================
+       Document-root sections
+       =====================================================================
+       All of the following are top-level slx:* elements that appear after
+       the canonical <stepClimb>. Each is independent; producers emit only
+       the sections they have. -->
+
+  <!-- = ATC flight plan (Item 18 / FPL message) = -->
+
+  <xs:element name="atcFlightPlan">
+    <xs:annotation><xs:documentation>Filed ICAO Doc 4444 Item 18 ATS flight plan message. Stored verbatim as a string and also parsed into structured fields for indexing.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="raw"           type="xs:string"/>
+        <xs:element name="callsign"      type="xs:string" minOccurs="0"/>
+        <xs:element name="flightRules"   type="xs:string" minOccurs="0"/>
+        <xs:element name="aircraftType"  type="xs:string" minOccurs="0"/>
+        <xs:element name="adep"          type="slx:IcaoAirportType" minOccurs="0"/>
+        <xs:element name="ades"          type="slx:IcaoAirportType" minOccurs="0"/>
+        <xs:element name="dof"           type="xs:date" minOccurs="0"/>
+        <xs:element name="firEets" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="firEet" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="fir"    type="slx:FirIdentType"/>
+                    <xs:element name="time"   type="slx:HhmmType"/>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="rmk"           type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Operational notes (free-form + structured) = -->
+
+  <xs:element name="operationalNotes">
+    <xs:annotation><xs:documentation>Catch-all for free-text annotations and lightly-structured items the dispatcher attaches to the OFP: VAAC volcanoes, MEL/CDL items, SIGMET/AIRMET status, route construction comments, restricted-area status, NANUS notices.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="dispatchComments" type="xs:string" minOccurs="0"/>
+        <xs:element name="specifications" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="entry" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="key"   type="xs:string"/>
+                    <xs:element name="value" type="xs:string"/>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="melItems" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="item" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="ata"         type="xs:string"/>
+                    <xs:element name="description" type="xs:string"/>
+                    <xs:element name="category"    type="xs:string" minOccurs="0"/>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="vaacAdvisories" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="volcano" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="name"             type="xs:string"/>
+                    <xs:element name="topFlightLevel"   type="slx:FlightLevelType" minOccurs="0"/>
+                    <xs:element name="distanceFromRoute" type="slx:DistanceType"   minOccurs="0"/>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="sigmetStatus"  type="xs:string" minOccurs="0"/>
+        <xs:element name="airmetStatus"  type="xs:string" minOccurs="0"/>
+        <xs:element name="pirepStatus"   type="xs:string" minOccurs="0"/>
+        <xs:element name="nanusStatus"   type="xs:string" minOccurs="0"/>
+        <xs:element name="restAreaStatus" type="xs:string" minOccurs="0"/>
+        <xs:element name="restrictedAreas" type="xs:string" minOccurs="0"/>
+        <xs:element name="routeConstruction" type="xs:string" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Company NOTAMs = -->
+
+  <xs:element name="companyNotams">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="notam" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="category"    type="xs:string" minOccurs="0"/>
+              <xs:element name="ident"       type="xs:string"/>
+              <xs:element name="operational" type="xs:boolean" minOccurs="0"/>
+              <xs:element name="issued"      type="xs:string" minOccurs="0"/>
+              <xs:element name="validFrom"   type="xs:string" minOccurs="0"/>
+              <xs:element name="validTo"     type="xs:string" minOccurs="0"/>
+              <xs:element name="text"        type="xs:string"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Per-airport NOTAM digest = -->
+
+  <xs:element name="notams">
+    <xs:annotation><xs:documentation>Per-airport (or per-FIR) ICAO NOTAMs as published in the OFP NOTAMS PERTINENTS section. Free text body preserved verbatim per NOTAM.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="airportNotams" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="airport"  type="slx:IcaoAirportType"/>
+              <xs:element name="notam"    minOccurs="0" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="ident"      type="xs:string" minOccurs="0"/>
+                    <xs:element name="category"   type="xs:string" minOccurs="0"/>
+                    <xs:element name="validity"   type="xs:string" minOccurs="0"/>
+                    <xs:element name="text"       type="xs:string"/>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Weather (METAR / TAF / SIGMET / runway list) = -->
+
+  <xs:element name="weather">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="airportWeather" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="airport"  type="slx:IcaoAirportType"/>
+              <xs:element name="role" minOccurs="0">
+                <xs:simpleType>
+                  <xs:restriction base="xs:string">
+                    <xs:enumeration value="DEPARTURE"/>
+                    <xs:enumeration value="ARRIVAL"/>
+                    <xs:enumeration value="ALTERNATE"/>
+                    <xs:enumeration value="ETOPS"/>
+                    <xs:enumeration value="ENROUTE"/>
+                    <xs:enumeration value="FUEL_ERA"/>
+                    <xs:enumeration value="OTHER"/>
+                  </xs:restriction>
+                </xs:simpleType>
+              </xs:element>
+              <xs:element name="iata"     type="xs:string" minOccurs="0"/>
+              <xs:element name="name"     type="xs:string" minOccurs="0"/>
+              <xs:element name="runways"  minOccurs="0">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="runway" maxOccurs="unbounded">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="ident"  type="xs:string"/>
+                          <xs:element name="length" type="slx:DistanceType" minOccurs="0"/>
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+              <xs:element name="metar" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+              <xs:element name="taf"   type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="sigmet" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:element name="airmet" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:element name="pirep"  type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Winds aloft tables (en-route, descent, alternate) = -->
+
+  <xs:complexType name="WindsAloftRowType">
+    <xs:annotation><xs:documentation>One waypoint's wind/temperature profile across multiple flight levels.</xs:documentation></xs:annotation>
+    <xs:sequence>
+      <xs:element name="ident"   type="xs:string"/>
+      <xs:element name="windAtFL" type="slx:WindAtFlType" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:element name="windsAloft">
+    <xs:annotation><xs:documentation>En-route wind aloft grid: per waypoint, wind/temp at multiple flight levels (typical levels FL100/FL150/FL300/FL350/FL410).</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="row" type="slx:WindsAloftRowType" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="descentWinds">
+    <xs:annotation><xs:documentation>Descent wind grid: per arrival fix, wind/temp at descent levels (e.g. FL250/FL150/FL050).</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="row" type="slx:WindsAloftRowType" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="alternateWinds">
+    <xs:annotation><xs:documentation>Alternate-route wind grid: per alternate-route waypoint, wind/temp at multiple flight levels.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="row" type="slx:WindsAloftRowType" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Alternate route nav log = -->
+
+  <xs:complexType name="AlternateRouteWaypointType">
+    <xs:annotation><xs:documentation>One waypoint of an alternate-route nav log. Same field set as the canonical waypoint plus optional slx enrichments.</xs:documentation></xs:annotation>
+    <xs:sequence>
+      <xs:element name="ident"          type="xs:string"/>
+      <xs:element name="kind"           type="xs:string" minOccurs="0"/>
+      <xs:element name="airway"         type="xs:string" minOccurs="0"/>
+      <xs:element name="position">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="lat"><xs:simpleType><xs:restriction base="xs:decimal"><xs:minInclusive value="-90"/><xs:maxInclusive value="90"/></xs:restriction></xs:simpleType></xs:element>
+            <xs:element name="lon"><xs:simpleType><xs:restriction base="xs:decimal"><xs:minInclusive value="-180"/><xs:maxInclusive value="180"/></xs:restriction></xs:simpleType></xs:element>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="flightLevel"    type="slx:FlightLevelType"/>
+      <xs:element name="segmentDistance" type="slx:DistanceType"/>
+      <xs:element name="wind"           type="slx:WindDirSpeedType"   minOccurs="0"/>
+      <xs:element name="windComponent"  type="slx:WindComponentType"  minOccurs="0"/>
+      <xs:element name="tas"            type="slx:SpeedType"          minOccurs="0"/>
+      <xs:element name="groundSpeed"    type="slx:SpeedType"          minOccurs="0"/>
+      <xs:element name="staticAirTemperature" type="slx:TemperatureType" minOccurs="0"/>
+      <xs:element name="shear"          type="slx:ShearType"           minOccurs="0"/>
+      <xs:element name="mora" minOccurs="0">
+        <xs:complexType>
+          <xs:simpleContent>
+            <xs:extension base="xs:nonNegativeInteger">
+              <xs:attribute name="unit" type="slx:DistanceUnitType" use="required"/>
+            </xs:extension>
+          </xs:simpleContent>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="segmentTime"    type="slx:HhmmType"/>
+      <xs:element name="cumulativeTime" type="slx:HhmmType"/>
+      <xs:element name="fuelRemaining"  type="slx:MassType"/>
+      <xs:element name="fuelUsed"       type="slx:MassType"/>
+    </xs:sequence>
+    <xs:attribute name="seq" type="xs:positiveInteger" use="required"/>
+  </xs:complexType>
+
+  <xs:element name="alternateRoute">
+    <xs:annotation><xs:documentation>Full nav log for one alternate (departure-airport-relative). The destination ADES is the first waypoint, the alternate ICAO is the last. Optional but recommended for any leg with an ALTN nav log printed in the OFP.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="alternateAirport" type="slx:IcaoAirportType"/>
+        <xs:element name="totalDistance"    type="slx:DistanceType"        minOccurs="0"/>
+        <xs:element name="cruiseFL"         type="slx:FlightLevelType"     minOccurs="0"/>
+        <xs:element name="windComponent"    type="slx:WindComponentType"   minOccurs="0"/>
+        <xs:element name="fuel"              type="slx:MassType"            minOccurs="0"/>
+        <xs:element name="time"              type="slx:HhColonMmType"       minOccurs="0"/>
+        <xs:element name="routeString"      type="xs:string"               minOccurs="0"/>
+        <xs:element name="waypoints">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="waypoint" type="slx:AlternateRouteWaypointType" maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Fuel-burn adjustment / profile alternatives = -->
+
+  <xs:element name="fuelBurnAdjustment">
+    <xs:annotation><xs:documentation>Profile alternatives: cruise-FL ladder vs trip fuel and ETE.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="profile" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="label"         type="xs:string"/>
+              <xs:element name="topOfClimbFL"  type="slx:FlightLevelType" minOccurs="0"/>
+              <xs:element name="highestFL"     type="slx:FlightLevelType" minOccurs="0"/>
+              <xs:element name="trip"          type="slx:MassType"         minOccurs="0"/>
+              <xs:element name="ete"           type="slx:HhColonMmType"   minOccurs="0"/>
+              <xs:element name="cost"          type="xs:nonNegativeInteger" minOccurs="0"/>
+              <xs:element name="profileTag"    type="xs:string" minOccurs="0"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- = Free-form pages (raw text capture for anything not modelled) = -->
+
+  <xs:element name="rawSection">
+    <xs:annotation><xs:documentation>Last-resort container for OFP sections that have no typed home yet. Carries the original section heading and verbatim text so nothing is lost on round-trip. Producers should prefer typed elements where available.</xs:documentation></xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="heading" type="xs:string"/>
+        <xs:element name="text"    type="xs:string"/>
+      </xs:sequence>
+      <xs:attribute name="page" type="xs:positiveInteger" use="optional"/>
+    </xs:complexType>
+  </xs:element>
+
 </xs:schema>

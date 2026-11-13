@@ -2,6 +2,16 @@
 
 A living log of discoveries, format quirks, and architectural decisions for future sessions.
 
+## 2026-11-13 — `--json` dump: fixes go in `derived`, never in the parser
+
+- **The XML must stay byte-identical**, so `dump_json` leaves the dataclasses alone and re-reads the pack text for everything the parser gets wrong. `tests/golden_xml.json` (SHA-256 of three real packs) guards it.
+- **`parse_suitability` mis-types windows.** Under `SUITABILITY DEST & ALT :` both lines become `DESTINATION`, and so do the two RCF lines. On ETOPS packs the list is printed a second time under `EARLIEST/LATEST ARRIVAL TIME FOR ETOPS ADEQUATE/SUITABLE AIRPORTS`, where it inherits the last role (`FUEL_ERA`). Use `derived.windows`.
+- **`header.raim_status` is the first word of the dispatcher's remark** (`VALIDATION`, `N.T.R`, `NIL`, `WS:323:RAIM`), because the `RAIM : * ...` line overwrites the page-2 result. The reliable line is `RAIM VALIDATION PASSED|FAILED`.
+- **`airport_weather` holds every airport twice**: the NOTAM section repeats the `DEPARTURE:/ARRIVAL:/OTHER:` headers. The second block has no report, except the last one, which can swallow the header of the minima sheet (`TAF   METAR   MINIMUM JEPPESEN ...`) as a TAF.
+- **The ETA day of month is not reliable.** One CFP prints `ETD : 20 1520Z  ETA : 20 0014Z` for a next-day arrival. Rule: ETA = first occurrence at or after ETD. On all 33 archive packs `ETA − ETD − TDV` is exactly 20 min.
+- **`--out-dir` was ignored for a single input**, so a test run would have written the XML next to the pack. It now applies to both modes.
+- **RCF page shape is stable** over 11 packs (decision point of 3 or 5 letters, `ETE` as `HH.MM`, minimum required fuel time as `HH:MM`).
+
 ## 2026-07-12 — Master output switched to namespaced ARINC 633-4
 
 Reworked the emission layer so the default output is namespaced 633-4 (`emit_xml_v4`), matching the production Navtech reference corpus (`starLOG/…/Tests/…/Resources/V4_*.xml`) element-for-element. The parser is untouched; `emit_xml` (633-2) is preserved behind `--legacy-633-2`.

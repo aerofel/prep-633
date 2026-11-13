@@ -1,0 +1,14 @@
+{
+  "G11": {
+    "xml": "ACI500_2026-11-11_633-4.xml",
+    "sha256": "c95faf9a4471b5f1906fc2ea887a371fa73fda62b3dde58f79ae83223eb66af0"
+  },
+  "G_ETOPS": {
+    "xml": "ACI501_2026-05-10_633-4.xml",
+    "sha256": "7ef1f2ee6c7c7ea9cfa9f7ebe6200a7001312d42bd3368b169ec6c30914f8648"
+  },
+  "G_NIGHT": {
+    "xml": "ACI501_2026-06-03_633-4.xml",
+    "sha256": "31b46b20e8d3dc68b1d61623929c037c3868b1d853bc1d473290ddcb83758162"
+  }
+}

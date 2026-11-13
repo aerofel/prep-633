@@ -8,6 +8,7 @@ End-to-end pipeline:
 Usage:
     python3 scripts/prep_633.py path/to/ACI-NNNN-YYYY-MM-DD-HHMM-XXXX.pdf [--out path] [--no-validate]
     python3 scripts/prep_633.py --batch path/to/Archive/ [--out-dir DIR]
+    python3 scripts/prep_633.py path/to/pack.pdf --json path/to/prep.json
 
 The parser is strict on canonical 633-2 fields (refuses if any of them are
 missing or unparseable) and best-effort on the slx:* extensions (emits
@@ -19,12 +20,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import json
 import re
 import shutil
 import subprocess
 import sys
 import xml.sax.saxutils as saxutils
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -3477,19 +3479,230 @@ def run_validators(xml_path: Path) -> tuple[bool, list[str]]:
 
 
 # =====================================================================
+# JSON dump (--json)
+# =====================================================================
+#
+# dump_json() is the parsed FlightPlan as-is plus a `derived` block. Every
+# correction the briefing needs (day placement of times, window roles, RCF
+# figures, RAIM result) lives in `derived`: the dataclasses and the parsers
+# feed the XML emitters and are left untouched.
+#
+# "Day minutes" = integer minutes counted from 00:00Z of the ETD date; a time
+# on the next day is 1440 or more.
+
+# Heading prefix → (role of the first window under it, role of the next ones).
+# Longest prefix first: "SUITABILITY DEST 2" also starts with "SUITABILITY DEST".
+_WINDOW_HEADINGS = (
+    ("SUITABILITY ETOPS", "etops", "etops"),
+    ("EARLIEST/LATEST ARRIVAL TIME FOR ETOPS", "etops", "etops"),
+    ("SUITABILITY DEST 2", "rcf_destination", "rcf_alternate"),
+    ("SUITABILITY DEST", "destination", "alternate"),
+    ("SUITABILITY FUEL ERA", "fuel_era", "fuel_era"),
+)
+_RE_WINDOW = re.compile(
+    r"^([A-Z]{4})\s+VALIDITY WINDOW\s+(\d{2}):(\d{2})Z\s+TO\s+(\d{2}):(\d{2})Z"
+    r"(?:\s+ETA\s+(\d{2}):(\d{2})Z)?")
+_RE_DAY_TIME = re.compile(r"^(\d{1,2})\s+(\d{2})(\d{2})Z$")
+
+
+def _hm_min(t: str) -> Optional[int]:
+    """'13.13' / '13:13' / '1313' → 793 minutes; None when unreadable."""
+    m = re.match(r"^\s*(\d{1,2})[.:]?(\d{2})\s*$", t or "")
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+def _at_or_after(minute_of_day: int, ref: int) -> int:
+    """First occurrence of a time of day at or after `ref` (day minutes)."""
+    v = minute_of_day
+    while v < ref:
+        v += 1440
+    return v
+
+
+def _derived_clock(h: Header) -> dict:
+    """ETD (minutes of its own day), ETA (day minutes from the ETD date), TDV."""
+    out = {"etd_min": None, "eta_min": None, "tdv_min": _hm_min(h.tdv), "etd_date": None}
+    md = _RE_DAY_TIME.match(h.etd.strip())
+    if not md:
+        return out
+    etd_day = int(md.group(1))
+    etd_min = int(md.group(2)) * 60 + int(md.group(3))
+    out["etd_min"] = etd_min
+    # The ETD prints a day of month only: the month and year come from DATE.
+    etd_date = None
+    try:
+        base = _dt.date.fromisoformat(h.flight_date)
+    except ValueError:
+        base = None
+    if base:
+        for off in (0, 1, -1, 2, -2):
+            d = base + _dt.timedelta(days=off)
+            if d.day == etd_day:
+                etd_date = d
+                out["etd_date"] = d.isoformat()
+                break
+    ma = _RE_DAY_TIME.match(h.eta.strip())
+    if ma:
+        eta_day = int(ma.group(1))
+        days = 0 if eta_day == etd_day else 1
+        if etd_date:
+            for off in range(4):
+                if (etd_date + _dt.timedelta(days=off)).day == eta_day:
+                    days = off
+                    break
+        eta = days * 1440 + int(ma.group(2)) * 60 + int(ma.group(3))
+        # Some CFPs print the ETD day on an ETA that falls after midnight
+        # ("ETD : 20 1520Z  ETA : 20 0014Z"): an arrival is never before ETD.
+        out["eta_min"] = _at_or_after(eta, etd_min)
+    return out
+
+
+def _derived_windows(text: str, etd_min: Optional[int]) -> list[dict]:
+    """Suitability windows typed from the heading each line sits under, with
+    times in day minutes. Lines repeated elsewhere in the pack are kept once."""
+    ref = etd_min or 0
+    out: list[dict] = []
+    roles: Optional[tuple[str, str]] = None
+    n_under = 0
+    for line in text.splitlines():
+        ls = line.strip()
+        if ls.startswith(("SUITABILITY", "EARLIEST/LATEST ARRIVAL TIME FOR ETOPS")):
+            roles = next(((first, rest) for prefix, first, rest in _WINDOW_HEADINGS
+                          if ls.startswith(prefix)), None)
+            n_under = 0
+            continue
+        m = _RE_WINDOW.match(ls)
+        if not m:
+            continue
+        role = (roles or ("unknown", "unknown"))[0 if n_under == 0 else 1]
+        n_under += 1
+        frm = int(m.group(2)) * 60 + int(m.group(3))
+        to = int(m.group(4)) * 60 + int(m.group(5))
+        if m.group(6):
+            # The ETA is after ETD; the window opens before it and closes after it.
+            eta = _at_or_after(int(m.group(6)) * 60 + int(m.group(7)), ref)
+            frm = eta - ((eta - frm) % 1440)
+            to = eta + ((to - eta) % 1440)
+        else:
+            eta = None
+            frm = _at_or_after(frm, ref)
+            to = _at_or_after(to, frm)
+        win = {"airport": m.group(1), "role": role, "from": frm, "to": to, "eta": eta}
+        if win not in out:
+            out.append(win)
+    return out
+
+
+def _derived_raim(text: str) -> str:
+    """'passed' / 'failed' / 'unknown' from the RAIM VALIDATION line, with the
+    dispatcher's 'RAIM : * ...' remark as a fallback. A failure wins."""
+    m = re.search(r"RAIM VALIDATION\s+(PASSED|FAILED)", text)
+    remark = re.search(r"RAIM\s*:\s*\*\s*(.*)", text)
+    words = [m.group(1) if m else "", remark.group(1) if remark else ""]
+    if any("FAILED" in w for w in words):
+        return "failed"
+    if m or "PASSED" in words[1]:
+        return "passed"
+    return "unknown"
+
+
+def _derived_rcf(text: str) -> Optional[dict]:
+    """Figures of the REDUCED CONTINGENCY FUEL PROCEDURE page, or None when the
+    pack has no such page (no RCF on the flight). A figure the page does not
+    give in the expected shape is None."""
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines)
+                  if "REDUCED CONTINGENCY FUEL PROCEDURE" in ln), None)
+    if start is None:
+        return None
+    block_lines = []
+    for ln in lines[start:start + 40]:
+        block_lines.append(ln)
+        if "MINIMUM REQD. FUEL" in ln:
+            break
+    block = "\n".join(block_lines)
+    rcf: dict = {k: None for k in (
+        "decision_point", "ete_min", "burn_kg", "fob_kg", "required_kg",
+        "dest2", "dest2_trip_min", "dest2_trip_kg", "alt2", "alt2_min", "alt2_kg",
+        "dest_trip_min", "min_required_fuel_kg")}
+    m = re.search(r"DECISION POINT\s+(\S+)\s*/\s*ETE\s+(\d{2}[.:]\d{2})\s*/\s*BURN\s+(\d+)"
+                  r"\s*/\s*FOB\s+(\d+)\s*/\s*REQD\.\s+(\d+)", block)
+    if m:
+        rcf["decision_point"] = m.group(1)
+        rcf["ete_min"] = _hm_min(m.group(2))
+        rcf["burn_kg"] = int(m.group(3))
+        rcf["fob_kg"] = int(m.group(4))
+        rcf["required_kg"] = int(m.group(5))
+    m = re.search(r"DESTINATION 2\s*:\s*([A-Z]{4})", block)
+    if m:
+        rcf["dest2"] = m.group(1)
+    m = re.search(r"DESTINATION 2 ALTERNATE\s*:\s*([A-Z]{4})", block)
+    if m:
+        rcf["alt2"] = m.group(1)
+    # Two-column table: destination on the left, destination 2 on the right.
+    for m in re.finditer(r"TRIP\s+(\S+)\s+-\s+(\S+)\s+(\d+)\s+(\d{2}[.:]\d{2})", block):
+        if m.group(1) != rcf["decision_point"]:
+            continue
+        if m.group(2) == rcf["dest2"]:
+            rcf["dest2_trip_kg"] = int(m.group(3))
+            rcf["dest2_trip_min"] = _hm_min(m.group(4))
+        elif rcf["dest_trip_min"] is None:
+            rcf["dest_trip_min"] = _hm_min(m.group(4))
+    for m in re.finditer(r"ALT\.R\s+([A-Z]{4})\s+(\d+)\s+(\d{2}[.:]\d{2})", block):
+        if m.group(1) == rcf["alt2"]:
+            rcf["alt2_kg"] = int(m.group(2))
+            rcf["alt2_min"] = _hm_min(m.group(3))
+    m = re.search(r"MINIMUM REQD\. FUEL\s+(\d+)", block)
+    if m:
+        rcf["min_required_fuel_kg"] = int(m.group(1))
+    return rcf
+
+
+def _derived_weather(plan: FlightPlan) -> list[dict]:
+    """airport_weather without the empty duplicate blocks: the NOTAM section
+    repeats every airport header, which the weather parser reads as a second
+    block with no report of that airport."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for aw in plan.airport_weather:
+        has_report = any(aw.airport in rep.split()[:4] for rep in aw.metars + aw.tafs)
+        if aw.airport in seen and not has_report:
+            continue
+        seen.add(aw.airport)
+        out.append(asdict(aw))
+    return out
+
+
+def dump_json(plan: FlightPlan, text: str) -> dict:
+    """The parsed plan (dataclasses.asdict) plus a top-level `derived` block."""
+    data = asdict(plan)
+    derived = _derived_clock(plan.header)
+    derived["windows"] = _derived_windows(text, derived["etd_min"])
+    derived["raim"] = _derived_raim(text)
+    derived["rcf"] = _derived_rcf(text)
+    derived["alt_time_min"] = _hm_min(plan.fuel.fuel_time_alternate)
+    derived["weather"] = _derived_weather(plan)
+    data["derived"] = derived
+    return data
+
+
+# =====================================================================
 # CLI
 # =====================================================================
 
 def process_one(pdf: Path, out_path: Optional[Path] = None,
                 out_dir: Optional[Path] = None,
                 validate: bool = True, verbose: bool = False,
-                legacy: bool = False) -> dict:
+                legacy: bool = False,
+                json_path: Optional[Path] = None) -> dict:
     # A .txt input is the simplified reference format (examples/*.txt); anything
     # else is a navtech CFP PDF that goes through pdftotext + the full parser.
     if pdf.suffix.lower() == ".txt":
-        plan = parse_simple_ofp(pdf.read_text(encoding="utf-8"))
+        text = pdf.read_text(encoding="utf-8")
+        plan = parse_simple_ofp(text)
     else:
-        plan = parse_navtech_ofp(pdf_to_text(pdf))
+        text = pdf_to_text(pdf)
+        plan = parse_navtech_ofp(text)
     xml = emit_xml(plan) if legacy else emit_xml_v4(plan)
     variant = "633-2" if legacy else "633-4"
     if out_path is None:
@@ -3499,6 +3712,10 @@ def process_one(pdf: Path, out_path: Optional[Path] = None,
         else:
             out_path = pdf.with_name(canonical_name)
     out_path.write_text(xml, encoding="utf-8")
+    if json_path is not None:
+        json_path.write_text(
+            json.dumps(dump_json(plan, text), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
 
     result = {
         "pdf": str(pdf),
@@ -3533,10 +3750,14 @@ def main() -> int:
     p.add_argument("--legacy-633-2", dest="legacy", action="store_true",
                    help="Emit the legacy non-namespaced 633-2 format instead of 633-4")
     p.add_argument("--batch", help="Directory of PDFs to process (glob ACI-*.pdf)")
-    p.add_argument("--out-dir", help="Output directory for batch mode (defaults next to PDF)")
+    p.add_argument("--out-dir", help="Output directory when --out is not given (defaults next to PDF)")
+    p.add_argument("--json", help="Also write the parsed plan plus a 'derived' block "
+                                  "(clock, windows, RAIM, RCF, weather) as JSON to this path")
     p.add_argument("--verbose", "-v", action="store_true")
     args = p.parse_args()
 
+    if args.batch and args.json:
+        p.error("--json takes one output path: it cannot be used with --batch")
     if args.batch:
         d = Path(args.batch)
         results = []
@@ -3568,8 +3789,11 @@ def main() -> int:
     pdf = Path(args.pdf)
     out = Path(args.out) if args.out else None
     try:
-        r = process_one(pdf, out, validate=not args.no_validate,
-                        verbose=args.verbose, legacy=args.legacy)
+        r = process_one(pdf, out,
+                        out_dir=Path(args.out_dir) if args.out_dir else None,
+                        validate=not args.no_validate,
+                        verbose=args.verbose, legacy=args.legacy,
+                        json_path=Path(args.json) if args.json else None)
     except (OfpParseError, OfpRefusal) as e:
         print(f"REFUSE  {pdf.name}  →  {e}", file=sys.stderr)
         return 3

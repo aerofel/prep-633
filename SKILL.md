@@ -48,6 +48,10 @@ python3 scripts/prep_633.py --batch path/to/Archive/
 # Override output location
 python3 scripts/prep_633.py path/to.pdf --out /tmp/test.xml
 
+# Also dump the parsed plan as JSON, with a `derived` block (clock in day minutes,
+# typed suitability windows, RAIM, RCF figures, weather) for the flight briefing
+python3 scripts/prep_633.py path/to.pdf --json /tmp/prep.json
+
 # A simplified `.txt` reference OFP (examples/*.txt) is accepted directly,
 # no pdftotext needed — used to exercise the emitter without a real PDF.
 python3 scripts/prep_633.py examples/sample-anonymized.txt --out /tmp/out.xml

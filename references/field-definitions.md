@@ -1,6 +1,43 @@
 # Field definitions
 
-Every element in `arinc633-2-navlog.xsd`, in document order, with type, cardinality, units, and required vs optional.
+> **Formats.** The **default output is ARINC 633-4** (namespaced master format,
+> summarised in the next section). The rest of this document describes the
+> **legacy non-namespaced 633-2 dialect** emitted with `--legacy-633-2`; its
+> element/attribute names are unrelated to the 633-4 names.
+
+## ARINC 633-4 master format (default)
+
+Root `<FlightPlan>` in namespace `http://aeec.aviation-ia.net/633`, carrying
+`computedTime`, `flightPlanId` and `category="normal"`, with a first child
+`<M633Header versionNumber="4" timestamp="…"/>`. Top-level children, in the
+observed emission order:
+
+| Section | Holds |
+|---------|-------|
+| `M633SupplementaryHeader` | `Flight` (`flightOriginDate`) → `FlightIdentification/FlightIdentifier` (callsign), `DepartureAirport`/`ArrivalAirport` (`AirportICAOCode`); `Aircraft` (`aircraftRegistration`) → `AircraftModel/AircraftICAOType`. |
+| `FlightInfo` *(opt)* | `captain`, `sELCAL`, `aTCCallsign` attributes — emitted only when known. |
+| `Remarks` *(opt)* | `Remark remarkType="ATC"` → `Paragraph/Text` carrying the raw filed FPL. |
+| `FlightPlanHeader` | `RouteInformation` → `CruiseProcedure procedure="…"` (+ `CostIndex/Value`), `VerticalProfileDescription` (from step climbs), `GroundDistance/Value unit="NM"`. |
+| `FuelHeader` | `TripFuel`, `ContingencyFuel`, `AlternateFuels/AlternateFuel` (+ `Airport`, `FinalReserve`, `Sequence`), `AdditionalFuels/AdditionalFuel reason="additional"`, `ProtectedExtraFuels/ExtraFuel reason="EconomicTankering\|DispatchDefined\|Other"`, `TakeOffFuel`, `TaxiFuel`, `BlockFuel`. Each component: `EstimatedWeight/Value unit="kg"` + optional `Duration/Value` (ISO 8601). |
+| `WeightHeader` | `DryOperatingWeight`, `ZeroFuelWeight`, `TakeoffWeight`, `LandingWeight` — each `EstimatedWeight/Value unit="kg"` + optional `StructuralLimit`/`OperationalLimit`. |
+| `Waypoints/Waypoint` | attrs `waypointName`, `waypointId`, `sequenceId`; children `Coordinates latitude/longitude` (**signed arc-seconds**, degrees × 3600, one decimal), `Airway`, `Altitude/EstimatedAltitude/Value unit="ft/100"`, `SegmentWind` (`Direction`/`Speed`), `SegmentShearRate?`, `SegmentTemperature?`, `TrueAirSpeed?`, `GroundSpeed?`, `GroundDistance`, `TimeFromPreviousWaypoint`, `CumulatedFlightTime`, `CumulatedBurnOff`, `FuelOnBoard`, `Function`. |
+| `NonStandardFlightPlanningType` *(opt)* | `<ETOPS>true</ETOPS>` and/or `<ContingencySaving>reclearance</ContingencySaving>`. |
+| `ETOPSSummary` *(ETOPS)* | `ruleTime="PT03H00M"`; `CriticalPositions/CriticalPosition` → `PositionName`, `Coordinates`, `CriticalTime`, and `slx:criticalFuel` (only critical fuel survives the OFP text). |
+| `ContingencySavingHeader` *(RCF)* | `DecisionPoint` → `Name`, `ContingencySavingAirport/AirportICAOCode`. |
+| `slx:StarLOGExtensions` | trailing container (namespace `http://feel.aero/starlog/ext`) for values with no official slot: `slx:operatorName`, `slx:eropsFuel`, `slx:requestedFuel`, `slx:fuelBiasPerTonne`. |
+
+`Function` maps from the legacy waypoint kind: `ADEP→DepartureAirport`,
+`ADES→ArrivalAirport`, `TOC→TopOfClimb`, `TOD→TopOfDescent`,
+`ETP→EqualTimePoint`, `EEP→ETOPSEntry`, `EXP→ETOPSExit`,
+`FIR→AirspaceBoundary`, `WPT→Enroute`. Durations are ISO 8601 (`PT9H17M`),
+`legacy HHMM 0917 → PT09H17M`. The full field-by-field brief and the empirical
+corpus are documented in starLOG's `docs/arinc633-4-master-format.md`.
+
+---
+
+## Legacy 633-2 dialect (`--legacy-633-2`)
+
+The remainder of this document describes the legacy non-namespaced format.
 
 ## Root: `<FlightPlan>`
 

@@ -2,6 +2,27 @@
 
 A living log of discoveries, format quirks, and architectural decisions for future sessions.
 
+## 2026-07-12 — Master output switched to namespaced ARINC 633-4
+
+Reworked the emission layer so the default output is namespaced 633-4 (`emit_xml_v4`), matching the production Navtech reference corpus (`starLOG/…/Tests/…/Resources/V4_*.xml`) element-for-element. The parser is untouched; `emit_xml` (633-2) is preserved behind `--legacy-633-2`.
+
+- **Mirror the reference casing/units exactly.** The v4 vocabulary is picky and easy to get subtly wrong: `FlightInfo` attributes are `captain` / `sELCAL` / `aTCCallsign` (odd camelCase); coordinates are signed **arc-seconds** (`latitude="45600.0"` = 13.6667° × 3600), one decimal; altitudes `unit="ft/100"`; durations ISO 8601; fuel/weights `EstimatedWeight/Value unit="kg"`; ETOPS `ruleTime="PT03H00M"` (padded). I padded *all* emitted durations to `PT%02dH%02dM` — the reference mixes padded and unpadded, and the Swift decoder accepts both, so padding is the deterministic choice.
+- **`slx:criticalFuel` lives inside each `CriticalPosition`.** An OFP's ETOPS text only publishes the binding critical fuel per ETP, not the full two-suitable-airport matrix the vendor files carry, so we emit `PositionName` + `Coordinates` + `CriticalTime` + `slx:criticalFuel` and never fabricate a `SuitableAirport`.
+- **The v4 business rules deliberately drop the segment-distance-sum check** that the legacy profile has. That freed the examples from needing a waypoint set whose segments sum to the declared total.
+- **The committed `examples/sample-anonymized.txt` was internally inconsistent** and had never actually been machine-parsed (the script only read navtech PDFs): 35 waypoints whose segments summed to 3963 NM against a declared 4679, no coordinates, and `TOF = BLOCK` (violating the post-2026-06-03 `TOF = BLOCK − TAXI` rule — the legacy example XMLs had been silently failing Layer 2). Fixed by regenerating both `.txt` files from the rich legacy XML: added a per-waypoint coordinate column, recomputed `TOF/TOW/LDW` to the liftoff convention, and added a small `parse_simple_ofp` so the skill can run end-to-end on the `.txt` without a real PDF. All four example XMLs (two 633-4, two legacy) now pass both layers, and CI (`validators/*.py examples/*.xml`) is green.
+- **CI validates every `examples/*.xml`.** Any preserved legacy sample must therefore still pass — regenerate it with `--legacy-633-2`, don't ship the stale hand-authored bytes.
+
+## 2026-06-03 — TOF/TOW/LDW flipped to source-faithful (resolves v0.2 deferral)
+
+The old convention forced `TOF = block (incl taxi)` and recomputed `TOW = ZFW + block`, which made `<tow>`/`<ldw>` print **+TAXI kg** above the OFP's own E.WT block (e.g. ACI501 LFPG-VTBS: XML TOW 234264 vs OFP 233864, a +400 kg = taxi offset). That mismatch fails a strict Layer-3 reconcile against the source.
+
+Flipped to **source-faithful**: keep the OFP page-6 figures verbatim — `TOF = T/O FUEL = block − taxi`, plus the printed `TOW` and `LAW`. Changes:
+- `scripts/prep_633.py::_emit_weights` no longer overrides the parsed values; it only computes a fallback when the OFP omitted a field.
+- `validators/business-rules.py` Rule 2 now checks `BLOCK == TRIP+CONT+ALTN+FINRES+ADD+TAXI` **and** `TOF == BLOCK − TAXI` (was `TOF == sum`). Rule 3 (`TOW == ZFW + TOF`) is unchanged and now reconciles with the OFP's printed TOW.
+- `references/field-definitions.md` lines 184/204 still describe the *old* convention — update on next pass.
+
+Net: `<block>` (= FOB/ramp) is unchanged; `<tof>`/`<tow>`/`<ldw>` now match the OFP exactly. Re-verified end-to-end on ACI501 (12/12 archive flights should be re-run to confirm none relied on the old inflated TOW).
+
 ## 2026-04-27 — v0.3 — script-driven pipeline, batch-validated against Aircalin's archive
 
 Built `scripts/prep_633.py`: stdlib-only Python that takes a navtech CFP PDF, runs pdftotext, parses every operationally meaningful section into typed dataclasses, emits the v0.2 XML, then runs Layer 1 (xmllint) + Layer 2 (business-rules.py). Verified on all 12 navtech CFPs in the operator's local archive (Bangkok / Singapore / Auckland / Paris / Noumea rotations). 12/12 pass.

@@ -18,6 +18,7 @@ Stdlib only — no third-party deps.
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import re
 import shutil
 import subprocess
@@ -1022,9 +1023,21 @@ def parse_route_string(text: str, plan: FlightPlan) -> None:
 
 def parse_step_climb_from_fl_line(text: str, plan: FlightPlan) -> None:
     """Page 6 line: 'FL VTBS/150 PIDEL/250 DIPUN/350 ENREP/370 14S125E/390 21S160E/410'."""
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
         if line.startswith("FL ") and "/" in line:
-            parts = line[3:].split()
+            # The FL line wraps when it is long (seen: '... PTN/' newline '410 WILLA/170').
+            # Join the physical continuation lines up to the next separator / blank line,
+            # then re-glue a token split at the slash ('PTN/ 410' -> 'PTN/410').
+            joined = line[3:]
+            for nxt in lines[i + 1:]:
+                if not nxt.strip() or nxt.lstrip().startswith("- -") or ":" in nxt:
+                    break
+                if not re.match(r"^\s*(?:\d{2,3}\b|[A-Z0-9]{2,7}/\d{2,3})", nxt):
+                    break
+                joined += " " + nxt.strip()
+            joined = re.sub(r"/\s+(\d{2,3})\b", r"/\1", joined)
+            parts = joined.split()
             entries: list[tuple[str, str]] = []
             for p in parts:
                 if "/" in p:
@@ -1173,15 +1186,28 @@ def parse_waypoint_table(text: str, plan: FlightPlan) -> None:
         # Try to parse as data row 1: starts with N/S followed by lat
         ds = line.lstrip()
         m1 = re.match(r"^([NS]\d{1,2}\s+\d{1,2}\.\d+)\s+(\d{3})\s+(\d{3})\s+(\S+)\s+(\d{6})\s+(\d{3})\s+(\S+)\s+(\d+)\s+(\d{4})\s+(\d{4})", ds)
-        # Drop the unnamed SID/STAR turn that immediately follows the ADEP.
+        # The first unnamed point after the ADEP is usually a synthetic SID turn
+        # (e.g. the BUT1J heading/altitude turn) that carries no track distance and
+        # must be dropped. But some departures (e.g. POXAK3W) publish a *real*
+        # unnamed first fix that carries a leg distance; dropping it would lose a
+        # waypoint and break the segment-distance sum. Only skip when the leg
+        # distance (row-2 DST) is negligible (<= 2 NM); otherwise fall through to
+        # normal handling, which gives the fix a coord-style ident.
         if m1 and cur_name is None and skip_synthetic_sid_turn:
-            i += 2
-            if i < len(table) and table[i].strip() and len(table[i].strip().split()) == 1 \
-               and table[i].strip().replace("/", "").replace("-", "").isalnum() \
-               and not RE_DASH_RULE.match(table[i]):
-                i += 1
             skip_synthetic_sid_turn = False
-            continue
+            syn_dst: Optional[int] = None
+            if i + 1 < len(table):
+                m_syn = re.match(r"^\s*[EW]\d{1,3}\s+\d{1,2}\.\d+\s+(\d{3})\s", table[i + 1])
+                if m_syn:
+                    syn_dst = int(m_syn.group(1))
+            if syn_dst is None or syn_dst <= 2:
+                i += 2
+                if i < len(table) and table[i].strip() and len(table[i].strip().split()) == 1 \
+                   and table[i].strip().replace("/", "").replace("-", "").isalnum() \
+                   and not RE_DASH_RULE.match(table[i]):
+                    i += 1
+                continue
+            # else: real first fix with a leg distance — fall through below.
         if not m1:
             # Maybe the lat is missing (synthetic point like TOC at climb top — empty lat slot)
             m_alt = re.match(r"^\s{10,}(\d{3})\s+(\d{3})\s+(\S+)\s+(\d{6})\s+(\d{3})\s+(\S+)\s+(\d+)\s+(\d{4})\s+(\d{4})", line)
@@ -1313,6 +1339,51 @@ def parse_waypoint_table(text: str, plan: FlightPlan) -> None:
         waypoints.append(wp)
         i += consume
         cur_name = None
+        # Once any waypoint past ADEP has been emitted, the "unnamed SID turn"
+        # window has closed — any later coord-only row is a real waypoint
+        # (typical for arbitrary lat/lon points on oceanic/RNAV legs).
+        if seq >= 2:
+            skip_synthetic_sid_turn = False
+
+    # Synthetic performance points (TOC/TOD) are printed in the OFP nav-log with
+    # timing/fuel but NO coordinate row, so the parser above leaves them at the
+    # placeholder (0.0, 0.0) — which is the Gulf of Guinea and corrupts any map
+    # or coordinate export. They lie on the route between their neighbours, so
+    # interpolate their position from the bracketing real fixes using the
+    # remaining-distance ratio (antimeridian-safe), rather than emit (0,0).
+    def _interp_lon(a: float, b: float, frac: float) -> float:
+        d = b - a
+        if d > 180:
+            b -= 360
+        elif d < -180:
+            b += 360
+        v = a + (b - a) * frac
+        if v > 180:
+            v -= 360
+        elif v < -180:
+            v += 360
+        return v
+
+    def _has_coords(w: "Waypoint") -> bool:
+        return not (w.lat == 0.0 and w.lon == 0.0)
+
+    for idx, wp in enumerate(waypoints):
+        if _has_coords(wp):
+            continue
+        prev = next((waypoints[j] for j in range(idx - 1, -1, -1) if _has_coords(waypoints[j])), None)
+        nxt = next((waypoints[j] for j in range(idx + 1, len(waypoints)) if _has_coords(waypoints[j])), None)
+        if prev is not None and nxt is not None:
+            frac = 0.5
+            if (wp.rdst_nm is not None and prev.rdst_nm is not None and nxt.rdst_nm is not None
+                    and prev.rdst_nm != nxt.rdst_nm):
+                frac = (prev.rdst_nm - wp.rdst_nm) / (prev.rdst_nm - nxt.rdst_nm)
+                frac = min(1.0, max(0.0, frac))
+            wp.lat = round(prev.lat + (nxt.lat - prev.lat) * frac, 4)
+            wp.lon = round(_interp_lon(prev.lon, nxt.lon, frac), 4)
+        elif prev is not None:
+            wp.lat, wp.lon = prev.lat, prev.lon
+        elif nxt is not None:
+            wp.lat, wp.lon = nxt.lat, nxt.lon
 
     plan.waypoints = waypoints
 
@@ -1792,8 +1863,24 @@ def parse_cfp_issue_time(text: str, plan: FlightPlan) -> None:
         if m:
             day, hhmm_s = m.group(1), m.group(2)
             if plan.header.flight_date:
-                # Use the flight date if same day; otherwise approximate
+                # The REF stamps only day-of-month; anchor it on the flight
+                # date's month, rolling back one month when the CFP was issued
+                # late in the previous month (e.g. REF 31xxxx for a 01 flight).
+                fd = _dt.date.fromisoformat(plan.header.flight_date)
+                issue_day = int(day)
                 ymd = plan.header.flight_date
+                if issue_day != fd.day:
+                    try:
+                        ymd = fd.replace(day=issue_day).isoformat()
+                    except ValueError:
+                        ymd = plan.header.flight_date
+                    if issue_day > fd.day:
+                        # previous month
+                        prev = (fd.replace(day=1) - _dt.timedelta(days=1))
+                        try:
+                            ymd = prev.replace(day=issue_day).isoformat()
+                        except ValueError:
+                            ymd = plan.header.flight_date
                 plan.header.cfp_issue_time = f"{ymd}T{hhmm_s[:2]}:{hhmm_s[2:]}:00Z"
             return
 
@@ -1904,6 +1991,174 @@ def parse_navtech_ofp(text: str) -> FlightPlan:
     if not plan.fuel.block_kg:
         raise OfpParseError("fuel block summary missing")
 
+    return plan
+
+
+# =====================================================================
+# Simple reference-text parser (examples/*.txt)
+# =====================================================================
+#
+# The navtech PDF path (parse_navtech_ofp) is the production path. This second,
+# much smaller parser reads the deliberately-simplified "GENERIC CARRIER" text
+# format used by the committed, anonymized examples (examples/sample-anonymized.txt,
+# examples/minimal.txt) so the skill's emitter can be exercised end-to-end
+# without a real (never-committed) OFP PDF. It is NOT a navtech parser.
+
+_SIMPLE_PAIR = re.compile(
+    r"([A-Z][A-Z0-9]*(?:[ ._/][A-Z0-9]+)*?)\s*:\s*"
+    r"(.*?)(?=(?:\s{2,}[A-Z][A-Z0-9 ._/]*?\s*:)|$)")
+
+
+def _simple_kv(text: str) -> dict:
+    """Parse `KEY : value` pairs, tolerating two pairs on one line."""
+    d: dict = {}
+    for line in text.splitlines():
+        for m in _SIMPLE_PAIR.finditer(line):
+            key = m.group(1).strip()
+            if key not in d:
+                d[key] = m.group(2).strip()
+    return d
+
+
+def _simple_section(text: str, name: str) -> str:
+    m = re.search(
+        rf"^=+\n{re.escape(name)}[^\n]*\n=+\n(.*?)(?=^=+\n[A-Z])",
+        text, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def _simple_kind(ident: str, is_first: bool, is_last: bool) -> str:
+    if is_first:
+        return "ADEP"
+    if is_last:
+        return "ADES"
+    u = ident.upper()
+    if u in ("TOC", "TOD", "EEP", "EXP"):
+        return u
+    if u.startswith("ETP"):
+        return "ETP"
+    return "WPT"
+
+
+def parse_simple_ofp(text: str) -> FlightPlan:
+    """Parse the simplified GENERIC CARRIER reference-text format."""
+    plan = FlightPlan()
+    h = plan.header
+    kv = _simple_kv(text)
+    h.callsign = kv.get("FLIGHT", "")
+    h.registration = kv.get("REG", "")
+    h.aircraft_type = kv.get("TYPE", "")
+    h.operator = kv.get("OPERATOR", h.operator)
+    h.flight_date = kv.get("DATE", "")
+    h.adep = kv.get("ADEP", "")
+    h.ades = kv.get("ADES", "")
+    for k in ("ALTN1", "ALTN2"):
+        v = kv.get(k, "").strip()
+        if v:
+            h.alternates.append(v)
+    m = re.search(r"CFP\s+(\S+)", text)
+    if m:
+        h.cfp_number = m.group(1)
+    h.cruise_mode = kv.get("CRUISE", h.cruise_mode)
+    if kv.get("CI", "").strip():
+        h.cost_index = int(kv["CI"])
+    em = re.search(r"(\d+)", kv.get("ETOPS", ""))
+    if em:
+        h.etops_minutes = int(em.group(1))
+    td = re.search(r"(\d+)", kv.get("TOTAL DIST", ""))
+    if td:
+        h.total_distance_nm = float(td.group(1))
+
+    if not (h.callsign and h.adep and h.ades):
+        raise OfpParseError("simple OFP missing FLIGHT/ADEP/ADES")
+
+    rows = []
+    for ln in _simple_section(text, "WAYPOINTS").splitlines():
+        toks = ln.split()
+        if len(toks) >= 13:
+            rows.append(toks)
+    total = len(rows)
+    for i, toks in enumerate(rows):
+        (ident, awy, fl, lat, lon, dist, wind, tas, gs,
+         segt, cumt, frem, fused) = toks[:13]
+        shear = toks[13] if len(toks) > 13 else "-"
+        sat = toks[14] if len(toks) > 14 else "-"
+        wp = Waypoint(seq=i + 1, ident=ident)
+        wp.kind = _simple_kind(ident, i == 0, i == total - 1)
+        wp.airway = None if awy in ("-", "--") else awy
+        wp.lat = float(lat)
+        wp.lon = float(lon)
+        wp.flight_level = fl
+        wp.segment_distance_nm = int(dist)
+        wp.wind = None if wind in ("000/000", "-") else wind
+        wp.tas_kts = None if tas == "-" else int(tas)
+        wp.ground_speed_kts = None if gs == "-" else int(gs)
+        wp.segment_time = segt
+        wp.cumulative_time = cumt
+        wp.fuel_remaining_kg = int(frem)
+        wp.fuel_used_kg = int(fused)
+        wp.shear = None if shear == "-" else int(shear)
+        wp.sat_c = None if sat == "-" else int(sat)
+        plan.waypoints.append(wp)
+    if len(plan.waypoints) < 2:
+        raise OfpParseError("simple OFP has < 2 waypoints")
+
+    f = plan.fuel
+    fk = _simple_kv(_simple_section(text, "FUEL"))
+    f.trip_kg = int(fk.get("TRIP", "0") or 0)
+    f.contingency_kg = int(fk.get("CONTINGENCY", "0") or 0)
+    f.alternate_kg = int(re.search(r"\d+", fk.get("ALTERNATE", "0")).group())
+    f.final_reserve_kg = int(fk.get("FINAL RES", "0") or 0)
+    f.additional_kg = int(fk.get("ADDITIONAL", "0") or 0)
+    f.taxi_kg = int(fk.get("TAXI", "0") or 0)
+    f.block_kg = int(fk.get("BLOCK", "0") or 0)
+
+    w = plan.weights
+    wk = _simple_kv(_simple_section(text, "WEIGHTS"))
+
+    def _first_int(s: str) -> int:
+        mm = re.search(r"\d+", s or "")
+        return int(mm.group()) if mm else 0
+
+    w.dow_kg = _first_int(wk.get("DOW", ""))
+    w.zfw_planned_kg = _first_int(wk.get("ZFW PLAN", ""))
+    mz = re.search(r"MZFW\s*:?\s*(\d+)", text)
+    w.zfw_max_kg = int(mz.group(1)) if mz else 0
+    w.tof_kg = _first_int(wk.get("TOF", ""))
+    w.tow_planned_kg = _first_int(wk.get("TOW PLAN", ""))
+    mt = re.search(r"MTOW\s*:?\s*(\d+)", text)
+    w.tow_max_kg = int(mt.group(1)) if mt else 0
+    w.ldw_planned_kg = _first_int(wk.get("LDW PLAN", ""))
+    ml = re.search(r"MLW\s*:?\s*(\d+)", text)
+    w.ldw_max_kg = int(ml.group(1)) if ml else 0
+
+    et_block = _simple_section(text, "ETOPS")
+    if et_block.strip():
+        for m2 in re.finditer(r"^E([EX])P\s*:\s*(-?[\d.]+)\s+(-?[\d.]+)",
+                              et_block, re.M):
+            coord = (float(m2.group(2)), float(m2.group(3)))
+            if m2.group(1) == "E":
+                plan.etops_entry = coord
+            else:
+                plan.etops_exit = coord
+        for m2 in re.finditer(
+                r"^ETP\s*\(([^)]+)\)\s*:\s*(-?[\d.]+)\s+(-?[\d.]+)"
+                r".*?CRITFUEL\s+(\d+).*?T\+(\d+)", et_block, re.M):
+            plan.etps.append(EtpEntry(
+                label=m2.group(1), lat=float(m2.group(2)),
+                lon=float(m2.group(3)), critical_fuel_kg=int(m2.group(4)),
+                time_from_departure=m2.group(5)))
+
+    prev_fl = None
+    for m2 in re.finditer(r"^(\S+)\s*->\s*FL(\d+)",
+                          _simple_section(text, "STEP CLIMB"), re.M):
+        at, to_fl = m2.group(1), m2.group(2)
+        plan.step_climb.append(StepClimbEntry(
+            at_waypoint=at, from_fl=(prev_fl if prev_fl is not None else "000"),
+            to_fl=to_fl))
+        prev_fl = to_fl
+
+    plan.etops_minutes = h.etops_minutes
     return plan
 
 
@@ -2172,15 +2427,17 @@ def _emit_fuel(b: XmlBuilder, plan: FlightPlan) -> None:
 
 def _emit_weights(b: XmlBuilder, plan: FlightPlan) -> None:
     w = plan.weights
-    # Skill convention: TOF = TRIP+CONT+ALT+FINRES+ADD+TAXI = block (incl taxi).
-    # Override the OFP's page-6 "TOF" (= T/O FUEL = block - taxi) with the
-    # block value so layer-2 invariants hold.
-    w.tof_kg = plan.fuel.block_kg or w.tof_kg
-    # Recompute TOW.planned to honour the same convention.
-    if w.zfw_planned_kg and w.tof_kg:
+    # Source-faithful convention: keep the OFP page-6 "TOF" (= T/O FUEL =
+    # block - taxi) and the OFP's printed TOW / LAW verbatim, so the XML matches
+    # the operational figures the crew sees. Layer-2 invariants:
+    #   BLOCK == TRIP+CONT+ALTN+FINRES+ADD+TAXI  and  TOF == BLOCK - TAXI
+    #   TOW.planned == ZFW.planned + TOF
+    # Fall back to a computed value only if the OFP block did not publish it.
+    if not w.tof_kg and plan.fuel.block_kg:
+        w.tof_kg = plan.fuel.block_kg - (plan.fuel.taxi_kg or 0)
+    if not w.tow_planned_kg and w.zfw_planned_kg and w.tof_kg:
         w.tow_planned_kg = w.zfw_planned_kg + w.tof_kg
-    # Recompute LDW.planned = TOW.planned - TRIP (estimated burnoff)
-    if w.tow_planned_kg and plan.fuel.trip_kg:
+    if not w.ldw_planned_kg and w.tow_planned_kg and plan.fuel.trip_kg:
         w.ldw_planned_kg = w.tow_planned_kg - plan.fuel.trip_kg
     b.w('<weights>')
     b.push()
@@ -2610,6 +2867,580 @@ def _emit_fuel_burn_adjustment(b: XmlBuilder, plan: FlightPlan) -> None:
 
 
 # =====================================================================
+# ARINC 633-4 emitter (namespaced master format)
+# =====================================================================
+#
+# This is the default output format. It emits a namespaced ARINC 633-4
+# FlightPlan (root namespace http://aeec.aviation-ia.net/633, M633Header
+# versionNumber="4"), mirroring the element names / attribute casing / units of
+# the production Navtech reference corpus. Fields with no official 633-4 slot go
+# into a trailing slx:StarLOGExtensions element (http://feel.aero/starlog/ext).
+#
+# The legacy non-namespaced 633-2 emitter above (emit_xml) is preserved and
+# reachable with --legacy-633-2. Sections the old emitter carried under slx:*
+# that have no 633-4 home yet (weather, NOTAMs, winds-aloft grids, suitability
+# windows, fuel-burn alternatives, operational notes, alternate routes) are
+# DROPPED from the master output; emit_xml_v4 prints a stderr note listing them.
+
+A633_NS = "http://aeec.aviation-ia.net/633"
+XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
+
+# Legacy WaypointKind -> 633-4 Function vocabulary.
+_V4_FUNCTION = {
+    "ADEP": "DepartureAirport",
+    "ADES": "ArrivalAirport",
+    "TOC": "TopOfClimb",
+    "TOD": "TopOfDescent",
+    "ETP": "EqualTimePoint",
+    "EEP": "ETOPSEntry",
+    "EXP": "ETOPSExit",
+    "FIR": "AirspaceBoundary",
+    "WPT": "Enroute",
+}
+
+
+def _v4_dur(t: str) -> str:
+    """HHMM / HH:MM clock string -> ISO 8601 duration (PT9H17M style)."""
+    t = (t or "").strip()
+    if ":" in t:
+        parts = t.split(":")
+        hh, mm = parts[0], parts[1]
+    elif len(t) == 4 and t.isdigit():
+        hh, mm = t[:2], t[2:]
+    elif len(t) == 3 and t.isdigit():
+        hh, mm = t[0], t[1:]
+    elif t.isdigit() and t:
+        hh, mm = "0", t
+    else:
+        return "PT00H00M"
+    return f"PT{int(hh):02d}H{int(mm):02d}M"
+
+
+def _arcsec(deg: float) -> str:
+    """Signed decimal degrees -> signed arc-seconds with one decimal place."""
+    return f"{deg * 3600.0:.1f}"
+
+
+def _wind_parts(wind: Optional[str]) -> tuple[int, int]:
+    if wind and "/" in wind:
+        d, s = wind.split("/", 1)
+        try:
+            return int(d), int(s)
+        except ValueError:
+            return 0, 0
+    return 0, 0
+
+
+def _rcf_info(plan: FlightPlan) -> Optional[tuple[str, str, list[str]]]:
+    """Best-effort RCF decision-point + contingency-saving airport from the
+    filed FPL RIF/ token. Returns (decisionIdent, dest2ICAO, routeTokens) or
+    None. Read-only: does not touch the parser."""
+    # RIF/ is its own Item 18 field, so read the whole filed FPL rather than the
+    # RMK/ sub-field alone, and collapse the continuation lines navtech wraps it
+    # over (`RIF/SOKRU DCT NATEX\n NATEX2W LOWW`) before matching.
+    fpl = re.sub(r"\s+", " ", plan.icao_fpl.raw or plan.icao_fpl.rmk or "").strip()
+    m = re.search(r"RIF/([A-Z0-9 ./]+?)(?:\s+[A-Z]{3,4}/|\s*$)", fpl)
+    if not m:
+        return None
+    tokens = m.group(1).split()
+    if len(tokens) < 2:
+        return None
+    decision = tokens[0]
+    dest2 = tokens[-1]
+    if not re.match(r"^[A-Z]{4}$", dest2):
+        return None
+    return decision, dest2, tokens
+
+
+def emit_xml_v4(plan: FlightPlan) -> str:
+    """Emit the canonical namespaced ARINC 633-4 master format."""
+    b = XmlBuilder()
+    h = plan.header
+
+    dropped = []
+    if plan.airport_weather or plan.sigmets:
+        dropped.append("weather (METAR/TAF/SIGMET)")
+    if plan.company_notams:
+        dropped.append("companyNotams")
+    if plan.airport_notams:
+        dropped.append("airportNotams")
+    if plan.winds_aloft or plan.descent_winds or plan.alternate_winds:
+        dropped.append("windsAloft/descentWinds/alternateWinds")
+    if plan.suitability_windows:
+        dropped.append("suitabilityWindows")
+    if plan.fuel_burn_profiles:
+        dropped.append("fuelBurnAdjustment")
+    if plan.alternate_routes:
+        dropped.append("alternateRoute")
+    n = plan.operational_notes
+    if any([n.dispatch_comments, n.specifications, n.mel_items, n.vaac_advisories,
+            n.sigmet_status, n.route_construction]):
+        dropped.append("operationalNotes (dispatch/MEL/VAAC/specs)")
+    if dropped:
+        print("note: 633-4 master output drops sections with no official v4 "
+              "home yet: " + ", ".join(dropped), file=sys.stderr)
+
+    computed = h.cfp_issue_time.strip() if h.cfp_issue_time else ""
+    if not computed:
+        computed = f"{h.flight_date}T00:00:00Z"
+        print("note: computedTime not in source; derived from flightDate "
+              "(encoding.derivedComputedTime)", file=sys.stderr)
+
+    # slx extension payload (fields with no official slot).
+    slx_bits: list[tuple[str, str]] = []
+    if h.operator:
+        slx_bits.append(("operatorName", xmlesc(h.operator)))
+    erops = plan.fuel.erops_kg
+    rcf = _rcf_info(plan)
+    etops = bool(plan.etops_minutes)
+
+    b.w('<?xml version="1.0" encoding="UTF-8"?>')
+    b.w(f'<!-- ARINC 633-4 flight plan for {xmlesc(h.callsign)} '
+        f'{h.adep}-{h.ades} on {h.flight_date} (CFP {xmlesc(h.cfp_number)}). '
+        'Generated by prep_633.py. -->')
+    root = ['<FlightPlan xmlns="%s"' % A633_NS]
+    root.append(f'            xmlns:xsi="{XSI_NS}"')
+    if slx_bits or erops:
+        root.append(f'            xmlns:slx="{SLX_NS}"')
+    root.append(f'            xsi:schemaLocation="{A633_NS} FlightPlan.xsd"')
+    root.append(f'            computedTime="{computed}"')
+    root.append(f'            flightPlanId="{xmlesc(h.cfp_number)}"')
+    root.append('            category="normal">')
+    for line in root:
+        b.w(line)
+    b.push()
+    b.w(f'<M633Header versionNumber="4" timestamp="{computed}"/>')
+    _emit_v4_supplementary(b, plan)
+    _emit_v4_flightinfo(b, plan)
+    _emit_v4_remarks(b, plan)
+    _emit_v4_flightplan_header(b, plan)
+    _emit_v4_fuel(b, plan)
+    _emit_v4_weights(b, plan)
+    _emit_v4_waypoints(b, plan)
+    if etops or rcf:
+        b.w('<NonStandardFlightPlanningType>')
+        b.push()
+        if etops:
+            b.w('<ETOPS>true</ETOPS>')
+        if rcf:
+            b.w('<ContingencySaving>reclearance</ContingencySaving>')
+        b.pop()
+        b.w('</NonStandardFlightPlanningType>')
+    if etops:
+        _emit_v4_etops(b, plan)
+    if rcf:
+        _emit_v4_contingency(b, plan, rcf)
+    if slx_bits or erops:
+        b.w('<slx:StarLOGExtensions>')
+        b.push()
+        for tag, val in slx_bits:
+            b.w(f'<slx:{tag}>{val}</slx:{tag}>')
+        if erops:
+            b.w(f'<slx:eropsFuel unit="kg">{erops}</slx:eropsFuel>')
+        if h.fuel_bias_increase is not None and h.fuel_bias_decrease is not None:
+            b.w(f'<slx:fuelBiasPerTonne increase="{h.fuel_bias_increase}" '
+                f'decrease="{h.fuel_bias_decrease}"/>')
+        b.pop()
+        b.w('</slx:StarLOGExtensions>')
+    b.pop()
+    b.w('</FlightPlan>')
+    return b.render()
+
+
+def _emit_v4_supplementary(b: XmlBuilder, plan: FlightPlan) -> None:
+    h = plan.header
+    b.w('<M633SupplementaryHeader>')
+    b.push()
+    b.w(f'<Flight flightOriginDate="{h.flight_date}">')
+    b.push()
+    b.w('<FlightIdentification>')
+    b.push()
+    b.w(f'<FlightIdentifier>{xmlesc(h.callsign)}</FlightIdentifier>')
+    b.pop()
+    b.w('</FlightIdentification>')
+    b.w('<DepartureAirport airportFunction="DepartureAirport">')
+    b.push()
+    b.w(f'<AirportICAOCode>{h.adep}</AirportICAOCode>')
+    b.pop()
+    b.w('</DepartureAirport>')
+    b.w('<ArrivalAirport airportFunction="ArrivalAirport">')
+    b.push()
+    b.w(f'<AirportICAOCode>{h.ades}</AirportICAOCode>')
+    b.pop()
+    b.w('</ArrivalAirport>')
+    b.pop()
+    b.w('</Flight>')
+    b.w(f'<Aircraft aircraftRegistration="{xmlesc(h.registration)}">')
+    b.push()
+    b.w('<AircraftModel>')
+    b.push()
+    b.w(f'<AircraftICAOType>{xmlesc(h.aircraft_type)}</AircraftICAOType>')
+    b.pop()
+    b.w('</AircraftModel>')
+    b.pop()
+    b.w('</Aircraft>')
+    b.pop()
+    b.w('</M633SupplementaryHeader>')
+
+
+def _emit_v4_flightinfo(b: XmlBuilder, plan: FlightPlan) -> None:
+    h = plan.header
+    if not (h.captain or h.selcal):
+        return
+    attrs = []
+    if h.captain:
+        attrs.append(f'captain="{xmlesc(h.captain)}"')
+    if h.selcal:
+        attrs.append(f'sELCAL="{xmlesc(h.selcal)}"')
+    attrs.append(f'aTCCallsign="{xmlesc(h.callsign)}"')
+    b.w('<FlightInfo ' + ' '.join(attrs) + '/>')
+
+
+def _emit_v4_remarks(b: XmlBuilder, plan: FlightPlan) -> None:
+    fp = plan.icao_fpl
+    if not fp.raw:
+        return
+    b.w('<Remarks>')
+    b.push()
+    b.w('<Remark remarkType="ATC">')
+    b.push()
+    b.w(f'<Paragraph><Text>{xmlesc(fp.raw)}</Text></Paragraph>')
+    b.pop()
+    b.w('</Remark>')
+    b.pop()
+    b.w('</Remarks>')
+
+
+def _emit_v4_flightplan_header(b: XmlBuilder, plan: FlightPlan) -> None:
+    h = plan.header
+    b.w('<FlightPlanHeader>')
+    b.push()
+    b.w('<RouteInformation>')
+    b.push()
+    b.w(f'<CruiseProcedure procedure="{xmlesc(h.cruise_mode)}">')
+    if h.cost_index is not None:
+        b.push()
+        b.w('<CostIndex>')
+        b.push()
+        b.w(f'<Value>{h.cost_index}</Value>')
+        b.pop()
+        b.w('</CostIndex>')
+        b.pop()
+    b.w('</CruiseProcedure>')
+    if plan.step_climb:
+        toks = []
+        first = plan.step_climb[0]
+        toks.append(f'{first.at_waypoint}/FL{first.to_fl}')
+        for s in plan.step_climb[1:]:
+            toks.append(f'{s.at_waypoint}/FL{s.to_fl}')
+        b.w(f'<VerticalProfileDescription>{xmlesc(" ".join(toks))}'
+            '</VerticalProfileDescription>')
+    if h.total_distance_nm:
+        b.w('<GroundDistance>')
+        b.push()
+        b.w(f'<Value unit="NM">{int(h.total_distance_nm)}</Value>')
+        b.pop()
+        b.w('</GroundDistance>')
+    b.pop()
+    b.w('</RouteInformation>')
+    b.pop()
+    b.w('</FlightPlanHeader>')
+
+
+def _v4_weight_block(b: XmlBuilder, tag: str, kg: int, dur: str = "") -> None:
+    b.w(f'<{tag}>')
+    b.push()
+    b.w('<EstimatedWeight>')
+    b.push()
+    b.w(f'<Value unit="kg">{kg}</Value>')
+    b.pop()
+    b.w('</EstimatedWeight>')
+    if dur:
+        b.w('<Duration>')
+        b.push()
+        b.w(f'<Value>{_v4_dur(dur)}</Value>')
+        b.pop()
+        b.w('</Duration>')
+    b.pop()
+    b.w(f'</{tag}>')
+
+
+def _emit_v4_fuel(b: XmlBuilder, plan: FlightPlan) -> None:
+    f = plan.fuel
+    # Block fuel is the sum of every loaded-fuel component. AdditionalFuel
+    # reason="additional" carries the canonical additional plus EROPS (which has
+    # no distinct 633-4 slot; also surfaced under slx:eropsFuel); ProtectedExtra
+    # carries tankering / discretionary / other. block == TRIP + CONT + ALTN +
+    # FINRES + (all AdditionalFuels) + (all ProtectedExtraFuels) + TAXI.
+    additional = f.additional_kg + f.erops_kg
+    protected_sum = f.tankering_kg + f.discretionary_kg + f.extra_kg
+    fuel_sum = (f.trip_kg + f.contingency_kg + f.alternate_kg + f.final_reserve_kg
+                + additional + protected_sum + f.taxi_kg)
+    if not f.taxi_kg and f.block_kg and f.block_kg - fuel_sum > 0:
+        f.taxi_kg = f.block_kg - fuel_sum
+        fuel_sum += f.taxi_kg
+    if not f.block_kg and fuel_sum:
+        f.block_kg = fuel_sum
+    delta = f.block_kg - fuel_sum
+    if delta:
+        additional += delta
+    b.w('<FuelHeader>')
+    b.push()
+    _v4_weight_block(b, "TripFuel", f.trip_kg, f.fuel_time_trip)
+    _v4_weight_block(b, "ContingencyFuel", f.contingency_kg, f.fuel_time_contingency)
+    b.w('<AlternateFuels>')
+    b.push()
+    b.w('<AlternateFuel>')
+    b.push()
+    b.w('<EstimatedWeight>')
+    b.push()
+    b.w(f'<Value unit="kg">{f.alternate_kg}</Value>')
+    b.pop()
+    b.w('</EstimatedWeight>')
+    if f.fuel_time_alternate:
+        b.w(f'<Duration><Value>{_v4_dur(f.fuel_time_alternate)}</Value></Duration>')
+    alt_icao = plan.header.alternates[0] if plan.header.alternates else ""
+    if alt_icao:
+        b.w(f'<Airport airportFunction="PrimaryArrivalAlternateAirport">')
+        b.push()
+        b.w(f'<AirportICAOCode>{alt_icao}</AirportICAOCode>')
+        b.pop()
+        b.w('</Airport>')
+    _v4_weight_block(b, "FinalReserve", f.final_reserve_kg, f.fuel_time_final_reserve)
+    b.w('<Sequence>1</Sequence>')
+    b.pop()
+    b.w('</AlternateFuel>')
+    b.pop()
+    b.w('</AlternateFuels>')
+    b.w('<AdditionalFuels>')
+    b.push()
+    b.w('<AdditionalFuel reason="additional">')
+    b.push()
+    b.w('<EstimatedWeight>')
+    b.push()
+    b.w(f'<Value unit="kg">{additional}</Value>')
+    b.pop()
+    b.w('</EstimatedWeight>')
+    b.pop()
+    b.w('</AdditionalFuel>')
+    b.pop()
+    b.w('</AdditionalFuels>')
+    b.w('<ProtectedExtraFuels>')
+    b.push()
+    for reason, val in (("EconomicTankering", f.tankering_kg),
+                        ("DispatchDefined", f.discretionary_kg),
+                        ("Other", f.extra_kg)):
+        b.w(f'<ExtraFuel reason="{reason}">')
+        b.push()
+        b.w('<EstimatedWeight>')
+        b.push()
+        b.w(f'<Value unit="kg">{val}</Value>')
+        b.pop()
+        b.w('</EstimatedWeight>')
+        b.pop()
+        b.w('</ExtraFuel>')
+    b.pop()
+    b.w('</ProtectedExtraFuels>')
+    _v4_weight_block(b, "TakeOffFuel", plan.weights.tof_kg or (f.block_kg - f.taxi_kg),
+                     f.fuel_time_takeoff)
+    _v4_weight_block(b, "TaxiFuel", f.taxi_kg, "")
+    _v4_weight_block(b, "BlockFuel", f.block_kg, f.fuel_time_block)
+    b.pop()
+    b.w('</FuelHeader>')
+
+
+def _v4_weight_record(b: XmlBuilder, tag: str, est: int, limit: int = 0) -> None:
+    b.w(f'<{tag}>')
+    b.push()
+    b.w('<EstimatedWeight>')
+    b.push()
+    b.w(f'<Value unit="kg">{est}</Value>')
+    b.pop()
+    b.w('</EstimatedWeight>')
+    if limit:
+        b.w('<StructuralLimit>')
+        b.push()
+        b.w(f'<Value unit="kg">{limit}</Value>')
+        b.pop()
+        b.w('</StructuralLimit>')
+    b.pop()
+    b.w(f'</{tag}>')
+
+
+def _emit_v4_weights(b: XmlBuilder, plan: FlightPlan) -> None:
+    w = plan.weights
+    f = plan.fuel
+    if not w.tof_kg and f.block_kg:
+        w.tof_kg = f.block_kg - (f.taxi_kg or 0)
+    if not w.tow_planned_kg and w.zfw_planned_kg and w.tof_kg:
+        w.tow_planned_kg = w.zfw_planned_kg + w.tof_kg
+    if not w.ldw_planned_kg and w.tow_planned_kg and f.trip_kg:
+        w.ldw_planned_kg = w.tow_planned_kg - f.trip_kg
+    b.w('<WeightHeader>')
+    b.push()
+    _v4_weight_record(b, "DryOperatingWeight", w.dow_kg)
+    _v4_weight_record(b, "ZeroFuelWeight", w.zfw_planned_kg, w.zfw_max_kg)
+    _v4_weight_record(b, "TakeoffWeight", w.tow_planned_kg, w.tow_max_kg)
+    _v4_weight_record(b, "LandingWeight", w.ldw_planned_kg, w.ldw_max_kg)
+    b.pop()
+    b.w('</WeightHeader>')
+
+
+def _emit_v4_waypoints(b: XmlBuilder, plan: FlightPlan) -> None:
+    b.w('<Waypoints>')
+    b.push()
+    for wp in plan.waypoints:
+        b.w(f'<Waypoint waypointName="{xmlesc(wp.ident)}" '
+            f'waypointId="{xmlesc(wp.ident)}" sequenceId="{wp.seq}">')
+        b.push()
+        b.w(f'<Coordinates latitude="{_arcsec(wp.lat)}" '
+            f'longitude="{_arcsec(wp.lon)}"/>')
+        b.w(f'<Airway>{xmlesc(wp.airway or "")}</Airway>')
+        b.w('<Altitude>')
+        b.push()
+        b.w('<EstimatedAltitude>')
+        b.push()
+        b.w(f'<Value unit="ft/100">{int(wp.flight_level or "0")}</Value>')
+        b.pop()
+        b.w('</EstimatedAltitude>')
+        b.pop()
+        b.w('</Altitude>')
+        wdir, wspd = _wind_parts(wp.wind)
+        b.w('<SegmentWind>')
+        b.push()
+        b.w('<Direction>')
+        b.push()
+        b.w(f'<Value unit="deg" type="true">{wdir}</Value>')
+        b.pop()
+        b.w('</Direction>')
+        b.w('<Speed>')
+        b.push()
+        b.w(f'<Value unit="kt">{wspd}</Value>')
+        b.pop()
+        b.w('</Speed>')
+        b.pop()
+        b.w('</SegmentWind>')
+        if wp.shear is not None:
+            b.w('<SegmentShearRate>')
+            b.push()
+            b.w('<SegmentVerticalWindChange>')
+            b.push()
+            b.w(f'<Value unit="kt">{wp.shear}</Value>')
+            b.pop()
+            b.w('</SegmentVerticalWindChange>')
+            b.pop()
+            b.w('</SegmentShearRate>')
+        if wp.sat_c is not None:
+            b.w('<SegmentTemperature>')
+            b.push()
+            b.w(f'<Value unit="C">{wp.sat_c}</Value>')
+            b.pop()
+            b.w('</SegmentTemperature>')
+        if wp.tas_kts:
+            b.w('<TrueAirSpeed>')
+            b.push()
+            b.w('<EstimatedSpeed>')
+            b.push()
+            b.w(f'<Value unit="kt">{wp.tas_kts}</Value>')
+            b.pop()
+            b.w('</EstimatedSpeed>')
+            b.pop()
+            b.w('</TrueAirSpeed>')
+        if wp.ground_speed_kts:
+            b.w('<GroundSpeed>')
+            b.push()
+            b.w('<EstimatedSpeed>')
+            b.push()
+            b.w(f'<Value unit="kt">{wp.ground_speed_kts}</Value>')
+            b.pop()
+            b.w('</EstimatedSpeed>')
+            b.pop()
+            b.w('</GroundSpeed>')
+        b.w('<GroundDistance>')
+        b.push()
+        b.w(f'<Value unit="NM">{wp.segment_distance_nm}</Value>')
+        b.pop()
+        b.w('</GroundDistance>')
+        b.w('<TimeFromPreviousWaypoint>')
+        b.push()
+        b.w(f'<EstimatedTime><Value>{_v4_dur(wp.segment_time)}</Value></EstimatedTime>')
+        b.pop()
+        b.w('</TimeFromPreviousWaypoint>')
+        b.w('<CumulatedFlightTime>')
+        b.push()
+        b.w(f'<EstimatedTime><Value>{_v4_dur(wp.cumulative_time)}</Value></EstimatedTime>')
+        b.pop()
+        b.w('</CumulatedFlightTime>')
+        b.w('<CumulatedBurnOff>')
+        b.push()
+        b.w('<EstimatedWeight>')
+        b.push()
+        b.w(f'<Value unit="kg">{wp.fuel_used_kg}</Value>')
+        b.pop()
+        b.w('</EstimatedWeight>')
+        b.pop()
+        b.w('</CumulatedBurnOff>')
+        b.w('<FuelOnBoard>')
+        b.push()
+        b.w('<EstimatedWeight>')
+        b.push()
+        b.w(f'<Value unit="kg">{wp.fuel_remaining_kg}</Value>')
+        b.pop()
+        b.w('</EstimatedWeight>')
+        b.pop()
+        b.w('</FuelOnBoard>')
+        b.w(f'<Function>{_V4_FUNCTION.get(wp.kind, "Enroute")}</Function>')
+        b.pop()
+        b.w('</Waypoint>')
+    b.pop()
+    b.w('</Waypoints>')
+
+
+def _emit_v4_etops(b: XmlBuilder, plan: FlightPlan) -> None:
+    rule = _v4_dur(f"{plan.etops_minutes // 60:02d}{plan.etops_minutes % 60:02d}")
+    b.w(f'<ETOPSSummary ruleTime="{rule}">')
+    b.push()
+    b.w('<CriticalPositions>')
+    b.push()
+    for etp in plan.etps:
+        b.w('<CriticalPosition>')
+        b.push()
+        b.w(f'<PositionName>{xmlesc(etp.label)}</PositionName>')
+        b.w(f'<Coordinates latitude="{_arcsec(etp.lat)}" '
+            f'longitude="{_arcsec(etp.lon)}"/>')
+        if etp.time_from_departure:
+            b.w(f'<CriticalTime><Value>{_v4_dur(etp.time_from_departure)}'
+                '</Value></CriticalTime>')
+        # No suitable-airport data survives the OFP text: only critical fuel.
+        b.w(f'<slx:criticalFuel unit="kg">{etp.critical_fuel_kg}</slx:criticalFuel>')
+        b.pop()
+        b.w('</CriticalPosition>')
+    b.pop()
+    b.w('</CriticalPositions>')
+    b.pop()
+    b.w('</ETOPSSummary>')
+
+
+def _emit_v4_contingency(b: XmlBuilder, plan: FlightPlan,
+                         rcf: tuple[str, str, list[str]]) -> None:
+    decision, dest2, _tokens = rcf
+    b.w('<ContingencySavingHeader>')
+    b.push()
+    b.w('<DecisionPoint>')
+    b.push()
+    b.w(f'<Name>{xmlesc(decision)}</Name>')
+    b.w('<ContingencySavingAirport airportFunction="ContingencySavingAirport">')
+    b.push()
+    b.w(f'<AirportICAOCode>{dest2}</AirportICAOCode>')
+    b.pop()
+    b.w('</ContingencySavingAirport>')
+    b.pop()
+    b.w('</DecisionPoint>')
+    b.pop()
+    b.w('</ContingencySavingHeader>')
+
+
+# =====================================================================
 # Validation
 # =====================================================================
 
@@ -2651,12 +3482,18 @@ def run_validators(xml_path: Path) -> tuple[bool, list[str]]:
 
 def process_one(pdf: Path, out_path: Optional[Path] = None,
                 out_dir: Optional[Path] = None,
-                validate: bool = True, verbose: bool = False) -> dict:
-    text = pdf_to_text(pdf)
-    plan = parse_navtech_ofp(text)
-    xml = emit_xml(plan)
+                validate: bool = True, verbose: bool = False,
+                legacy: bool = False) -> dict:
+    # A .txt input is the simplified reference format (examples/*.txt); anything
+    # else is a navtech CFP PDF that goes through pdftotext + the full parser.
+    if pdf.suffix.lower() == ".txt":
+        plan = parse_simple_ofp(pdf.read_text(encoding="utf-8"))
+    else:
+        plan = parse_navtech_ofp(pdf_to_text(pdf))
+    xml = emit_xml(plan) if legacy else emit_xml_v4(plan)
+    variant = "633-2" if legacy else "633-4"
     if out_path is None:
-        canonical_name = f"{plan.header.callsign}_{plan.header.flight_date}_633-2.xml"
+        canonical_name = f"{plan.header.callsign}_{plan.header.flight_date}_{variant}.xml"
         if out_dir is not None:
             out_path = out_dir / canonical_name
         else:
@@ -2687,10 +3524,14 @@ def process_one(pdf: Path, out_path: Optional[Path] = None,
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Aircalin navtech CFP → ARINC 633-2 v0.2 XML")
-    p.add_argument("pdf", nargs="?", help="Path to a navtech CFP PDF")
+    p = argparse.ArgumentParser(
+        description="Aircalin navtech CFP → namespaced ARINC 633-4 XML "
+                    "(--legacy-633-2 for the old non-namespaced 633-2 format)")
+    p.add_argument("pdf", nargs="?", help="Path to a navtech CFP PDF (or a .txt reference OFP)")
     p.add_argument("--out", help="Output XML path")
     p.add_argument("--no-validate", action="store_true")
+    p.add_argument("--legacy-633-2", dest="legacy", action="store_true",
+                   help="Emit the legacy non-namespaced 633-2 format instead of 633-4")
     p.add_argument("--batch", help="Directory of PDFs to process (glob ACI-*.pdf)")
     p.add_argument("--out-dir", help="Output directory for batch mode (defaults next to PDF)")
     p.add_argument("--verbose", "-v", action="store_true")
@@ -2705,7 +3546,8 @@ def main() -> int:
             try:
                 out_dir = Path(args.out_dir) if args.out_dir else None
                 r = process_one(pdf, None, out_dir=out_dir,
-                                validate=not args.no_validate, verbose=args.verbose)
+                                validate=not args.no_validate, verbose=args.verbose,
+                                legacy=args.legacy)
                 results.append(r)
                 status = "OK " if r["ok"] else "FAIL"
                 print(f"{status}  {pdf.name:60s}  →  {Path(r['xml']).name}  "
@@ -2726,7 +3568,8 @@ def main() -> int:
     pdf = Path(args.pdf)
     out = Path(args.out) if args.out else None
     try:
-        r = process_one(pdf, out, validate=not args.no_validate, verbose=args.verbose)
+        r = process_one(pdf, out, validate=not args.no_validate,
+                        verbose=args.verbose, legacy=args.legacy)
     except (OfpParseError, OfpRefusal) as e:
         print(f"REFUSE  {pdf.name}  →  {e}", file=sys.stderr)
         return 3

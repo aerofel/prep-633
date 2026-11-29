@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.1 — 2026-11-30
+
+- **ETOPS airports in the 633-4 output.** Each `CriticalPosition` now carries one `SuitableAirport/Airport airportFunction="ETOPSSuitableAirport"/AirportICAOCode` per airport of its ETP label ("WAAA/YBCS"), before `slx:criticalFuel`. Labels that are not two ICAO codes give none. Before, a 633-4 reader had no ETOPS airport list at all.
+- **`slx:etopsDistance unit="nm"`** in `slx:StarLOGExtensions` from "ETOPS : 180 MIN / 1257 NM" (it was written in the `--legacy-633-2` output only). starLOG sizes its 60-min and rule-time diversion rings from it.
+- **FIR names in the 633-4 output.** An FIR boundary waypoint now has `waypointLongName` with the FIR's own name from the OFP line ("YBBB    BRISBANE OCEANIC     FIR" → `BRISBANE OCEANIC`), as airline 633-4 output does. The 633-2 `slx:firTransition/slx:name` keeps "name / region".
+- **ETD and performance degradation in the 633-4 output.** `Flight@scheduledTimeOfDeparture` from "ETD : 10 0935Z" with the month and year of DATE (the same day placement as the `--json` dump), as airline 633-4 output has it; `slx:performanceDegradation` from "PERF DEG : 3.2" (both were in the `--legacy-633-2` output only). starLOG's FLT page showed "—" for both.
+- `tests/golden_xml.json`: new SHA-256 for the three packs (only the lines above changed).
+
 ## v0.5.0 — 2026-11-13
 
 - **New `--json PATH` option.** After the normal run, `scripts/prep_633.py` also writes `dump_json(plan, text)` to `PATH`: the parsed `FlightPlan` as-is (`dataclasses.asdict`) plus a top-level `derived` block for the flight briefing. Exit codes are unchanged; `--json` with `--batch` is a usage error (exit 2). The 633-4 XML is byte-identical: no dataclass field and no parser changed, every correction lives in `derived`.
